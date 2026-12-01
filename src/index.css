@@ -333,3 +333,63 @@
   max-width: none !important;
   overflow: visible !important;
 }
+
+/* Milk report daily record: 10 days per row on a phone held upright, the
+   whole month on one row on wider screens, in print and in the JPG export. */
+.milk-day-grid {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 4px;
+}
+
+@media screen and (min-width: 640px) {
+  .milk-day-grid {
+    grid-template-columns: repeat(16, minmax(0, 1fr));
+  }
+}
+
+@media screen and (min-width: 1024px) {
+  .milk-day-grid {
+    grid-template-columns: repeat(var(--milk-days, 31), minmax(0, 1fr));
+    gap: 3px;
+  }
+}
+
+.report-document.report-export .milk-day-grid {
+  grid-template-columns: repeat(var(--milk-days, 31), minmax(0, 1fr));
+  gap: 3px;
+}
+
+.report-document.report-export .milk-person-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media print {
+  .milk-day-grid {
+    grid-template-columns: repeat(var(--milk-days, 31), minmax(0, 1fr)) !important;
+    gap: 3px !important;
+  }
+
+  .milk-person-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+
+  .print-page .milk-report h2 {
+    font-size: 11pt !important;
+    margin-bottom: 4pt !important;
+  }
+
+  /* Keep a normal month (summary, people, daily record, footer) on one A4 page. */
+  .print-page .milk-report > * + * {
+    margin-top: 10pt !important;
+  }
+
+  .print-page .milk-report .p-4 {
+    padding: 8pt 10pt !important;
+  }
+
+  .print-page .milk-report .p-3,
+  .print-page .milk-report .p-3\.5 {
+    padding: 6pt 8pt !important;
+  }
+}
