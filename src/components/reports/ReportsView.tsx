@@ -7,10 +7,10 @@ import {
   formatCurrency, 
   formatDate, 
   formatNumber, 
-  getDaysInMonth, 
   getMonthYearFormatted 
 } from '../../utils/formatters';
-import { calculateMilkMonth, getMilkStartDate, getMilkRemainingAmount, isMilkDayActive } from '../../utils/milkCalculations';
+import { buildMilkReport, formatMilkReportText } from '../../utils/milkReport';
+import { copyText } from '../../utils/clipboard';
 import { exportElementAsJpg } from '../../utils/exportImage';
 import { labelStackedTableCells } from '../../utils/responsiveTables';
 import { addMoney, subtractMoney } from '../../utils/money';
@@ -26,9 +26,13 @@ import {
   Fuel, 
   HandCoins, 
   Layers,
-  Zap
+  Zap,
+  Copy,
+  Check,
+  MessageCircle
 } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
+import { MilkReport } from './MilkReport';
 
 export type ReportCategory = 'master' | 'utility' | 'milk' | 'rent' | 'petrol' | 'loans';
 
@@ -46,6 +50,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [activeCategory, setActiveCategory] = useState<ReportCategory>(initialCategory);
   const [rentPropertyFilter, setRentPropertyFilter] = useState<string>('all');
   const [isExporting, setIsExporting] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const reportRef = useRef<HTMLDivElement>(null);
 
   // Give every table cell its column name so phones in portrait can show rows as cards.
@@ -81,7 +86,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   // Month metadata
   const formattedMonthName = getMonthYearFormatted(selectedMonth);
-  const monthDays = getDaysInMonth(selectedMonth);
   const generatedTimestamp = new Date().toLocaleDateString('en-GB', {
     day: 'numeric',
     month: 'short',
@@ -105,11 +109,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const outstandingLoans = Math.max(0, subtractMoney(totalGiven, totalReceived));
 
   // 2. MILK CALCULATIONS
-  const milkLogMap = new Map<string, typeof milkLogs[0]>();
-  milkLogs.forEach(l => milkLogMap.set(`${l.date}_${l.consumerId}`, l));
-
-  const { consumerStats: milkPersonStats, totalSuppliedKg, totalMissedDays, totalMissedKg,
-    totalMonthlyAmount: totalMilkCost } = calculateMilkMonth(milkConsumers, milkLogs, selectedMonth, milkRate);
+  const milkReport = buildMilkReport(milkConsumers, milkLogs, milkMonthlyRecords, selectedMonth, milkRate);
+  const { bill: totalMilkCost, totalKg: totalSuppliedKg, totalMissedDays } = milkReport;
 
   // 3. PETROL CALCULATIONS
   const allProcessedPetrol = calculatePetrolIntervals(petrolRefills);
@@ -187,6 +188,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     window.print();
   };
 
+  // Milk report sharing: same short text for WhatsApp and the clipboard.
+  const milkShareText = activeCategory === 'milk' ? formatMilkReportText(milkReport, formattedMonthName) : '';
+
+  const handleShareWhatsApp = () => {
+    window.open(`https://wa.me/?text=${encodeURIComponent(milkShareText)}`, '_blank', 'noopener');
+  };
+
+  const handleCopyReport = async () => {
+    const ok = await copyText(milkShareText);
+    setCopyState(ok ? 'copied' : 'failed');
+    window.setTimeout(() => setCopyState('idle'), 2500);
+  };
+
   return (
     <div className="reports-print-root space-y-6 pb-16">
       {/* Top Toolbar (Hidden in Print) */}
@@ -214,6 +228,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <Download className="w-4 h-4" />
             <span>{isExporting ? 'Generating JPG...' : 'Save as JPG'}</span>
           </button>
+
+          {activeCategory === 'milk' && (
+            <>
+              <button
+                onClick={handleShareWhatsApp}
+                className="px-3.5 py-2 bg-[#25D366] hover:bg-[#1ebe5a] text-[#06131F] rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm transition-all"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>WhatsApp</span>
+              </button>
+              <button
+                onClick={handleCopyReport}
+                className="px-3.5 py-2 bg-[#102638] hover:bg-[#1a3850] text-[#F4F8FB] border border-[rgba(70,150,180,0.25)] rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 shadow-sm transition-all"
+              >
+                {copyState === 'copied' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy text'}</span>
+              </button>
+            </>
+          )}
         </PageHeader>
 
         {/* Category Tabs */}
@@ -490,162 +523,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         })()}
 
         {/* 1. MILK REPORT */}
-        {activeCategory === 'milk' && (() => {
-          const currentMilkRecord = milkMonthlyRecords.find(r => r.monthYear === selectedMonth);
-          const paidAmount = currentMilkRecord ? Number(currentMilkRecord.paidAmount || 0) : 0;
-          const latestPriorRecord = milkMonthlyRecords.filter(r => r.monthYear < selectedMonth)
-            .sort((a, b) => b.monthYear.localeCompare(a.monthYear))[0];
-          const prevRemaining = Number(currentMilkRecord?.previousRemaining ?? latestPriorRecord?.remainingAmount ?? 0);
-          const totalPayable = totalMilkCost + prevRemaining;
-          const remainingAmount = getMilkRemainingAmount(currentMilkRecord, totalMilkCost, prevRemaining);
-
-          return (
-          <div className="space-y-3 mt-2">
-            {/* Top Stat Boxes */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-              <div>
-                <div className="text-[9px] font-bold uppercase text-slate-500">Total Supplied</div>
-                <div className="text-xs sm:text-sm font-black text-slate-900 mt-0.5">{totalSuppliedKg} KG</div>
-                <div className="text-[9px] text-slate-400">@ {milkRate} PKR/kg</div>
-              </div>
-              <div>
-                <div className="text-[9px] font-bold uppercase text-slate-500">Missed Deliveries</div>
-                <div className="text-xs sm:text-sm font-black text-amber-600 mt-0.5">{totalMissedDays} Days</div>
-                <div className="text-[9px] text-slate-400">({totalMissedKg} KG Saved)</div>
-              </div>
-              <div>
-                <div className="text-[9px] font-bold uppercase text-slate-700">Month Bill</div>
-                <div className="text-xs sm:text-sm font-black text-slate-900 mt-0.5">{formatCurrency(totalMilkCost)}</div>
-                <div className="text-[9px] text-slate-400">Due: {formatCurrency(totalPayable)}</div>
-              </div>
-              <div className="bg-emerald-50/80 p-1.5 rounded-lg border border-emerald-200/60">
-                <div className="text-[9px] font-bold uppercase text-emerald-800">Paid Amount</div>
-                <div className="text-xs sm:text-sm font-black text-emerald-800 mt-0.5">{formatCurrency(paidAmount)}</div>
-                <div className="text-[9px] text-emerald-600 font-semibold truncate">
-                  {currentMilkRecord?.paymentMethod || (paidAmount > 0 ? 'Recorded' : 'Unpaid')}
-                </div>
-              </div>
-              <div className={`p-1.5 rounded-lg border col-span-2 sm:col-span-1 ${
-                remainingAmount === 0 
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800' 
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
-              }`}>
-                <div className="text-[9px] font-bold uppercase">Remaining</div>
-                <div className="text-xs sm:text-sm font-black mt-0.5">{formatCurrency(remainingAmount)}</div>
-                <div className="text-[9px] font-semibold truncate">
-                  {remainingAmount === 0 ? 'Settled (0)' : 'Baqaya Due'}
-                </div>
-              </div>
-            </div>
-
-            {/* Person-wise Breakdown Table */}
-            <div>
-              <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Person-Wise Summary
-              </h3>
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <table className="w-full table-fixed text-left border-collapse text-[10.5px] sm:text-xs">
-                  <thead>
-                    <tr className="bg-slate-100 border-b border-slate-300 text-[9px] sm:text-[10px] font-black text-slate-600 uppercase">
-                      <th className="py-1.5 px-2 w-[22%]">Person</th>
-                      <th className="py-1.5 px-2 w-[18%]">Daily Quota</th>
-                      <th className="py-1.5 px-2 text-center w-[16%]">Missed Days</th>
-                      <th className="py-1.5 px-2 text-right w-[16%]">Supplied KG</th>
-                      <th className="py-1.5 px-2 text-right w-[12%]">Rate</th>
-                      <th className="py-1.5 px-2 text-right w-[16%]">Total Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {milkConsumers.map(c => {
-                      const stat = milkPersonStats[c.id];
-                      return (
-                        <tr key={c.id}>
-                          <td className="py-1 px-2 font-bold text-slate-900">
-                            {c.name}
-                            <div className="text-[9px] font-normal text-slate-500">Start: {formatDate(getMilkStartDate(c, selectedMonth), 'short')}</div>
-                            <div className="text-[9px] font-normal text-slate-500">{stat.eligibleDays} eligible days</div>
-                          </td>
-                          <td className="py-1 px-2 text-slate-600 truncate">{c.defaultDailyKg} kg/day</td>
-                          <td className="py-1 px-2 text-center font-medium text-amber-700 truncate">{stat?.missedDays || 0}</td>
-                          <td className="py-1 px-2 text-right font-semibold truncate">{stat?.suppliedKg || 0} KG</td>
-                          <td className="py-1 px-2 text-right text-slate-600 truncate">{milkRate}</td>
-                          <td className="py-1 px-2 text-right font-black text-slate-900 truncate">{formatCurrency(stat?.cost || 0)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                  <tfoot className="bg-slate-100 font-black border-t-2 border-slate-400 text-[10.5px] sm:text-xs">
-                    <tr>
-                      <td colSpan={3} className="py-1.5 px-2 text-slate-900">Total Monthly Milk Supply</td>
-                      <td className="py-1.5 px-2 text-right">{totalSuppliedKg} KG</td>
-                      <td className="py-1.5 px-2 text-right">-</td>
-                      <td className="py-1.5 px-2 text-right text-emerald-800 font-black">{formatCurrency(totalMilkCost)}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </div>
-
-            {/* Daily Calendar Matrix */}
-            <div>
-              <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Daily Attendance Matrix — {formattedMonthName}
-              </h3>
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <table className="report-keep-table w-full table-fixed text-center border-collapse text-[9.5px] sm:text-[10px]">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[9px]">
-                      <th className="py-1 px-1.5 text-left w-[20%]">Date</th>
-                      {milkConsumers.map(c => (
-                        <th key={c.id} className="py-1 px-1.5">{c.name}</th>
-                      ))}
-                      <th className="py-1 px-1.5 text-right w-[20%]">Daily Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {monthDays.map(d => {
-                      let dayKg = 0;
-                      return (
-                        <tr key={d.dateStr} className="hover:bg-slate-50">
-                          <td className="py-0.5 px-1.5 text-left font-medium text-slate-700 truncate">
-                            {d.day} ({d.dayOfWeek.slice(0, 2)})
-                          </td>
-                          {milkConsumers.map(c => {
-                            if (!isMilkDayActive(c, d.dateStr)) return (
-                              <td key={c.id} className="py-0.5 px-1 text-slate-400 text-[8.5px]">Not started</td>
-                            );
-                            const key = `${d.dateStr}_${c.id}`;
-                            const log = milkLogMap.get(key);
-                            const isCustom = log?.status === 'custom';
-                            const isMissed = log ? log.status === 'missed' || (!isCustom && log.actualKg === 0) : false;
-                            const kg = log ? log.actualKg : c.defaultDailyKg;
-                            if (!isMissed) dayKg += kg;
-
-                            return (
-                              <td key={c.id} className="py-0.5 px-1">
-                                {isMissed ? (
-                                  <span className="inline-block px-1 py-0 rounded bg-rose-50 text-rose-700 font-bold text-[8.5px]">✕ 0kg</span>
-                                ) : isCustom ? (
-                                  <span className="inline-block px-1 py-0 rounded bg-blue-50 text-blue-800 font-bold text-[8.5px]">★ {kg}k</span>
-                                ) : (
-                                  <span className="inline-block px-1 py-0 rounded bg-emerald-50 text-emerald-700 font-bold text-[8.5px]">✓ {kg}k</span>
-                                )}
-                              </td>
-                            );
-                          })}
-                          <td className="py-0.5 px-1.5 text-right font-bold text-slate-900 truncate">
-                            {dayKg} KG
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+        {activeCategory === 'milk' && <MilkReport report={milkReport} monthLabel={formattedMonthName} />}
 
         {/* 2. RENT REPORT (WITH PREVIOUS ARREARS BREAKDOWN) */}
         {activeCategory === 'rent' && (

@@ -14,8 +14,13 @@ export async function exportElementAsJpg(elementId: string, filename: string): P
   await new Promise(resolve => requestAnimationFrame(() => resolve(null)));
 
   try {
+    // The copy html-to-image draws can come out a little taller than the page
+    // (fonts are re-embedded), which used to cut off the last rows and the
+    // footer. Give the image some spare room at the bottom.
+    const height = node.scrollHeight + 48;
     const dataUrl = await toJpeg(node, {
       quality: 0.95,
+      height,
       backgroundColor: '#ffffff',
       pixelRatio: 2,
       style: {
