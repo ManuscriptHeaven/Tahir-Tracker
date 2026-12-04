@@ -34,6 +34,7 @@ const FinanceTracker = named(() => import('./components/finance/FinanceTracker')
 const UtilityTracker = named(() => import('./components/utility/UtilityTracker'), 'UtilityTracker');
 const LoanTracker = named(() => import('./components/loan/LoanTracker'), 'LoanTracker');
 const MilkTracker = named(() => import('./components/milk/MilkTracker'), 'MilkTracker');
+const MilkNightCheck = named(() => import('./components/milk/MilkNightCheck'), 'MilkNightCheck');
 const PetrolTracker = named(() => import('./components/petrol/PetrolTracker'), 'PetrolTracker');
 const RentTracker = named(() => import('./components/rent/RentTracker'), 'RentTracker');
 const ReportsView = named(() => import('./components/reports/ReportsView'), 'ReportsView');
@@ -288,6 +289,11 @@ export const AppContent: React.FC = () => {
           />
           </Suspense>
           )}
+
+          {/* 10 PM "Aaj doodh pura aaya?" check + Android notification */}
+          <Suspense fallback={null}>
+            <MilkNightCheck />
+          </Suspense>
 
           {/* Quick Add Bottom Sheet */}
           <QuickAddSheet

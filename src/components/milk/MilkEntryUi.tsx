@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Check, ChevronRight, Minus, Plus, X as XIcon } from 'lucide-react';
 import { MilkConsumer, MilkDailyLog } from '../../types';
 import { formatCurrency } from '../../utils/formatters';
+import { db } from '../../db/db';
+import { isMilkDayActive } from '../../utils/milkCalculations';
 
 export type MilkDayState = { kg: number; status: 'supplied' | 'missed' | 'custom'; marked: boolean };
 
@@ -21,6 +23,21 @@ export function getMilkDayState(consumer: MilkConsumer, log: MilkDailyLog | unde
 export function statusForKg(consumer: MilkConsumer, kg: number): MilkDayState['status'] {
   if (kg <= 0) return 'missed';
   return kg === Number(consumer.defaultDailyKg) ? 'supplied' : 'custom';
+}
+
+/** Saves a typed / stepped amount for one person and day. */
+export async function saveMilkKg(dateStr: string, consumer: MilkConsumer, kg: number, ratePerKg: number) {
+  if (!isMilkDayActive(consumer, dateStr)) return;
+  const safeKg = Math.max(0, Number(kg) || 0);
+  await db.milk_logs.put({
+    id: `${dateStr}_${consumer.id}`,
+    date: dateStr,
+    consumerId: consumer.id,
+    consumerName: consumer.name,
+    status: statusForKg(consumer, safeKg),
+    actualKg: safeKg,
+    ratePerKg: Number(ratePerKg)
+  });
 }
 
 const formatKg = (kg: number) => String(parseFloat(kg.toFixed(2)));
@@ -145,13 +162,15 @@ interface MilkDayRowProps {
   dayLabel: string;
   weekday: string;
   isToday: boolean;
+  /** Days after today are dimmed: nothing has been delivered yet. */
+  isFuture?: boolean;
   people: { consumer: MilkConsumer; state: MilkDayState | null }[];
   ratePerKg: number;
   onOpen: () => void;
 }
 
 /** Phone row in the month list: date, a chip per person, and the day's total. */
-export const MilkDayRow: React.FC<MilkDayRowProps> = ({ dayLabel, weekday, isToday, people, ratePerKg, onOpen }) => {
+export const MilkDayRow: React.FC<MilkDayRowProps> = ({ dayLabel, weekday, isToday, isFuture = false, people, ratePerKg, onOpen }) => {
   const totalKg = people.reduce((sum, p) => sum + (p.state ? p.state.kg : 0), 0);
   const hasChange = people.some(p => p.state && p.state.status !== 'supplied');
 
@@ -161,7 +180,7 @@ export const MilkDayRow: React.FC<MilkDayRowProps> = ({ dayLabel, weekday, isTod
       onClick={onOpen}
       className={`w-full text-left flex items-center gap-3 px-3 py-2.5 transition-colors active:bg-[#102638] ${
         isToday ? 'bg-[#102638]/70' : ''
-      }`}
+      } ${isFuture ? 'opacity-40 grayscale' : ''}`}
     >
       <div className="w-11 shrink-0 text-center">
         <div className={`text-lg font-black leading-none ${isToday ? 'text-[#18E6BE]' : 'text-slate-100'}`}>{dayLabel}</div>
