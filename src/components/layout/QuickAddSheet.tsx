@@ -22,7 +22,10 @@ export type QuickAddAction =
   | 'ai_assistant'
   | 'add_expense'
   | 'add_income'
-  | 'add_transfer';
+  | 'add_transfer'
+  | 'add_loan'
+  | 'loan_payment'
+  | 'add_petrol';
 
 interface QuickAddSheetProps {
   isOpen: boolean;
@@ -80,8 +83,8 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     },
     {
       id: 'loans' as NavTab,
-      label: 'Lease & Loans',
-      subtitle: 'Given / Taken Ledger',
+      label: 'Loans (Udhaar)',
+      subtitle: 'Who owes what',
       icon: HandCoins,
       color: 'bg-[#0B1D2C] text-[#39AFFF] border-[rgba(57,175,255,0.25)]',
       badge: 'Ledgers'
@@ -136,6 +139,33 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
               { id: 'add_expense' as const, label: 'Expense', icon: ArrowUpRight, color: 'text-rose-300 border-rose-500/40 bg-rose-500/10' },
               { id: 'add_income' as const, label: 'Income', icon: ArrowDownLeft, color: 'text-teal-300 border-teal-500/40 bg-teal-500/10' },
               { id: 'add_transfer' as const, label: 'Transfer', icon: ArrowRightLeft, color: 'text-cyan-300 border-cyan-500/40 bg-cyan-500/10' }
+            ]).map(act => {
+              const Icon = act.icon;
+              return (
+                <button
+                  key={act.id}
+                  onClick={() => {
+                    onSelectAction(act.id);
+                    onClose();
+                  }}
+                  className={`py-3 rounded-2xl border font-bold text-xs flex flex-col items-center gap-1 transition-all active:scale-[0.97] ${act.color}`}
+                >
+                  <Icon className="w-5 h-5" />
+                  <span>{act.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Loans & petrol: one tap opens the form directly */}
+        <div>
+          <div className="text-[10px] font-black uppercase tracking-wider text-[#6F899B] mb-1.5">Loans & petrol</div>
+          <div className="grid grid-cols-3 gap-2">
+            {([
+              { id: 'add_loan' as const, label: 'Add loan', icon: HandCoins, color: 'text-sky-300 border-sky-500/40 bg-sky-500/10' },
+              { id: 'loan_payment' as const, label: 'Received / paid', icon: ArrowDownLeft, color: 'text-teal-300 border-teal-500/40 bg-teal-500/10' },
+              { id: 'add_petrol' as const, label: 'Add petrol', icon: Fuel, color: 'text-rose-300 border-rose-500/40 bg-rose-500/10' }
             ]).map(act => {
               const Icon = act.icon;
               return (

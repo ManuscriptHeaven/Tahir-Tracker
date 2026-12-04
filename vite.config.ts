@@ -45,6 +45,19 @@ export default defineConfig({
       }
     })
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        // Libraries change rarely, so keep them in their own long-cached files.
+        // A normal app update then only re-downloads the small app chunks.
+        manualChunks: {
+          react: ['react', 'react-dom'],
+          supabase: ['@supabase/supabase-js'],
+          dexie: ['dexie', 'dexie-react-hooks']
+        }
+      }
+    }
+  },
   server: {
     port: 3000,
     host: true
