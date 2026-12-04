@@ -7,7 +7,8 @@ import {
   Calendar,
   ChevronDown,
   Check,
-  Plus
+  Plus,
+  Trash2
 } from 'lucide-react';
 import { db } from '../../db/db';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -261,6 +262,18 @@ export const AddEditTransactionModal: React.FC<AddEditTransactionModalProps> = (
       setError(`Could not save: ${err?.message || 'Unknown error'}`);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!transactionToEdit || isSaving) return;
+    if (!confirm('Yeh entry delete karni hai?')) return;
+    try {
+      await db.finance_transactions.delete(transactionToEdit.id);
+      onClose();
+    } catch (err) {
+      console.error('Failed to delete transaction:', err);
+      setError('Delete nahi hua. Dobara try karein.');
     }
   };
 
@@ -533,6 +546,19 @@ export const AddEditTransactionModal: React.FC<AddEditTransactionModalProps> = (
               </p>
             )}
             <div className="flex items-center gap-2">
+              {transactionToEdit && (
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={handleDelete}
+                  aria-label="Delete entry"
+                  title="Delete entry"
+                  className="py-3 px-3.5 rounded-xl bg-[rgba(255,98,123,0.1)] text-[#FF627B] border border-[rgba(255,98,123,0.3)] font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Delete</span>
+                </button>
+              )}
               {!transactionToEdit && (
                 <button
                   type="button"

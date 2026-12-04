@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Sparkles, ArrowRight, Mic, Check, Plus, ArrowRightLeft } from 'lucide-react';
+import { Sparkles, ArrowRight, Mic, Check } from 'lucide-react';
 import { parseVoiceTransactionInput } from '../../services/voiceParser';
 import { db } from '../../db/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ParsedVoiceTransaction, FinanceTransactionType } from '../../types';
 import { formatCurrency } from '../../utils/formatters';
+import { EMPTY_LIST } from './financeUi';
 
 interface SmartQuickEntryBarProps {
   onOpenVoiceModal?: () => void;
@@ -14,7 +15,6 @@ interface SmartQuickEntryBarProps {
 
 export const SmartQuickEntryBar: React.FC<SmartQuickEntryBarProps> = ({
   onOpenVoiceModal,
-  onOpenAddModal,
   onTransactionSaved
 }) => {
   const [inputText, setInputText] = useState('');
@@ -23,8 +23,8 @@ export const SmartQuickEntryBar: React.FC<SmartQuickEntryBarProps> = ({
   const [showSavedToast, setShowSavedToast] = useState(false);
   const [saveError, setSaveError] = useState('');
 
-  const accounts = useLiveQuery(() => db.finance_accounts.filter(a => a.isActive).toArray()) || [];
-  const categories = useLiveQuery(() => db.finance_categories.filter(c => c.isActive).toArray()) || [];
+  const accounts = useLiveQuery(() => db.finance_accounts.filter(a => a.isActive).toArray()) || EMPTY_LIST;
+  const categories = useLiveQuery(() => db.finance_categories.filter(c => c.isActive).toArray()) || EMPTY_LIST;
 
   useEffect(() => {
     if (!inputText.trim() || accounts.length === 0 || categories.length === 0) {
@@ -78,72 +78,17 @@ export const SmartQuickEntryBar: React.FC<SmartQuickEntryBarProps> = ({
       onTransactionSaved?.();
     } catch (err) {
       console.error('Failed to quick save:', err);
-      setSaveError('Could not save this transaction. Please try again.');
+      setSaveError('Save nahi hua. Dobara try karein.');
     } finally {
       setIsSaving(false);
     }
   };
 
   return (
-    <div className="bg-[#0B1D2C] rounded-2xl border border-[rgba(70,150,180,0.18)] p-4 sm:p-5 shadow-[0_8px_24px_rgba(0,0,0,0.22)]">
-      {/* Header & Type Buttons */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3.5">
-        <div>
-          <h3 className="font-bold text-sm sm:text-base text-[#F4F8FB]">
-            Record a transaction
-          </h3>
-          <p className="text-xs text-[#6F899B] mt-0.5">
-            Use the form, quick add, or voice entry to record your expenses or income.
-          </p>
-        </div>
-
-        {/* Action Pills: Expense, Income, Transfer, Voice */}
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {onOpenAddModal && (
-            <>
-              <button
-                type="button"
-                onClick={() => onOpenAddModal('expense')}
-                className="px-2.5 py-1.5 rounded-xl bg-[rgba(255,98,123,0.1)] hover:bg-[rgba(255,98,123,0.18)] text-[#FF627B] border border-[rgba(255,98,123,0.25)] text-xs font-bold flex items-center gap-1 transition-all active:scale-95"
-              >
-                <Plus className="w-3 h-3 stroke-[3]" />
-                <span>Expense</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenAddModal('income')}
-                className="px-2.5 py-1.5 rounded-xl bg-[rgba(20,230,170,0.1)] hover:bg-[rgba(20,230,170,0.18)] text-[#14E6AA] border border-[rgba(20,230,170,0.25)] text-xs font-bold flex items-center gap-1 transition-all active:scale-95"
-              >
-                <Plus className="w-3 h-3 stroke-[3]" />
-                <span>Income</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenAddModal('transfer')}
-                className="px-2.5 py-1.5 rounded-xl bg-[rgba(57,175,255,0.1)] hover:bg-[rgba(57,175,255,0.18)] text-[#39AFFF] border border-[rgba(57,175,255,0.25)] text-xs font-bold flex items-center gap-1 transition-all active:scale-95"
-              >
-                <ArrowRightLeft className="w-3 h-3 stroke-[2.5]" />
-                <span>Transfer</span>
-              </button>
-            </>
-          )}
-
-          {onOpenVoiceModal && (
-            <button
-              type="button"
-              onClick={onOpenVoiceModal}
-              className="px-2.5 py-1.5 rounded-xl bg-[rgba(24,230,190,0.12)] hover:bg-[rgba(24,230,190,0.22)] text-[#18E6BE] border border-[rgba(24,230,190,0.3)] text-xs font-bold flex items-center gap-1 transition-all active:scale-95"
-            >
-              <Mic className="w-3 h-3 stroke-[2.5]" />
-              <span>Voice</span>
-            </button>
-          )}
-        </div>
-      </div>
-
+    <div>
       {/* Input Field Form */}
       <form onSubmit={handleSubmit} className="relative">
-        <div className="flex items-center bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl shadow-inner hover:border-[rgba(55,210,190,0.35)] transition-all p-1.5 sm:p-2 focus-within:ring-2 focus-within:ring-[#18E6BE]/20 focus-within:border-[#18E6BE]">
+        <div className="flex items-center bg-[#091A28] border border-[rgba(70,150,180,0.25)] rounded-2xl shadow-inner hover:border-[rgba(55,210,190,0.35)] transition-all p-1.5 sm:p-2 focus-within:ring-2 focus-within:ring-[#18E6BE]/20 focus-within:border-[#18E6BE]">
           <div className="p-2 text-[#18E6BE]">
             <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
@@ -153,7 +98,7 @@ export const SmartQuickEntryBar: React.FC<SmartQuickEntryBarProps> = ({
             value={inputText}
             onChange={(e) => { setInputText(e.target.value); setSaveError(''); }}
             aria-label="Describe a transaction"
-            placeholder="e.g. 500 lunch or 3000 petrol yesterday or 50k salary"
+            placeholder='Likho: "500 chai" ya "3000 petrol kal"'
             className="flex-1 bg-transparent border-none text-xs sm:text-sm font-semibold text-[#F4F8FB] placeholder-[#6F899B] focus:outline-none px-2"
           />
 
@@ -171,7 +116,7 @@ export const SmartQuickEntryBar: React.FC<SmartQuickEntryBarProps> = ({
               disabled={isSaving}
               className="px-3 py-1.5 bg-[#18E6BE] hover:bg-[#23F2CB] text-[#06131F] rounded-lg text-xs font-bold flex items-center gap-1 shadow-[0_0_12px_rgba(24,230,190,0.3)] active:scale-95 transition-all disabled:opacity-50"
             >
-              <span>{isSaving ? 'Saving' : 'Add'}</span>
+              <span>{isSaving ? 'Saving' : 'Save'}</span>
               <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
             </button>
           ) : (
@@ -188,18 +133,18 @@ export const SmartQuickEntryBar: React.FC<SmartQuickEntryBarProps> = ({
           )}
         </div>
         {parsed && (
-          <p className="mt-2 text-xs text-slate-600" aria-live="polite">
-            Ready to save: <strong>{formatCurrency(parsed.amount)}</strong> · {parsed.category} · {parsed.account}
+          <p className="mt-2 text-xs text-[#A9BDCC]" aria-live="polite">
+            Save hoga: <strong>{formatCurrency(parsed.amount)}</strong> · {parsed.category} · {parsed.account}
           </p>
         )}
-        {saveError && <p role="alert" className="mt-2 text-xs text-rose-700">{saveError}</p>}
+        {saveError && <p role="alert" className="mt-2 text-xs text-[#FF8296]">{saveError}</p>}
       </form>
 
       {/* Instant Saved Toast */}
       {showSavedToast && (
         <div className="mt-2 text-center text-xs font-bold text-[#14E6AA] flex items-center justify-center gap-1.5 animate-in fade-in">
           <Check className="w-3.5 h-3.5 stroke-[3]" />
-          <span>Transaction recorded successfully!</span>
+          <span>Entry save ho gayi!</span>
         </div>
       )}
     </div>

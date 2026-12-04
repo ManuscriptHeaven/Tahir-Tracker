@@ -20,6 +20,7 @@ import { db } from '../../db/db';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ParsedVoiceTransaction } from '../../types';
 import { formatCurrency } from '../../utils/formatters';
+import { EMPTY_LIST } from './financeUi';
 
 interface SmartVoiceEntryModalProps {
   isOpen: boolean;
@@ -45,8 +46,8 @@ export const SmartVoiceEntryModal: React.FC<SmartVoiceEntryModalProps> = ({
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
   const [speechError, setSpeechError] = useState<string | null>(null);
 
-  const accounts = useLiveQuery(() => db.finance_accounts.filter(a => a.isActive).toArray()) || [];
-  const categories = useLiveQuery(() => db.finance_categories.filter(c => c.isActive).toArray()) || [];
+  const accounts = useLiveQuery(() => db.finance_accounts.filter(a => a.isActive).toArray()) || EMPTY_LIST;
+  const categories = useLiveQuery(() => db.finance_categories.filter(c => c.isActive).toArray()) || EMPTY_LIST;
 
   const inputRef = useRef<HTMLInputElement>(null);
 
