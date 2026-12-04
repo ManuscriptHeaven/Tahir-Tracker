@@ -1,17 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  LayoutDashboard, 
-  ListOrdered, 
-  Wallet, 
-  Flame, 
-  Tag, 
-  Repeat, 
-  Target, 
-  PieChart, 
-  Plus, 
-  WalletCards,
-  Mic
-} from 'lucide-react';
+import { Home, ListOrdered, PieChart, LayoutGrid, WalletCards, ChevronLeft } from 'lucide-react';
 import { processAutoRecurring } from '../../services/recurringService';
 import { FinanceOverview } from './FinanceOverview';
 import { TransactionsView } from './TransactionsView';
@@ -21,6 +9,8 @@ import { CategoriesView } from './CategoriesView';
 import { RecurringView } from './RecurringView';
 import { GoalsView } from './GoalsView';
 import { FinanceReportsView } from './FinanceReportsView';
+import { FinanceMoreView } from './FinanceMoreView';
+import { CashFlowForecastCard } from './CashFlowForecastCard';
 import { SmartVoiceEntryModal } from './SmartVoiceEntryModal';
 import { AddEditTransactionModal } from './AddEditTransactionModal';
 import { FinanceTransaction, FinanceTransactionType } from '../../types';
@@ -34,7 +24,24 @@ export type FinanceSubTab =
   | 'categories'
   | 'recurring'
   | 'goals'
-  | 'reports';
+  | 'reports'
+  | 'more';
+
+/** Screens opened from the More tab. */
+const MORE_SCREENS: Partial<Record<FinanceSubTab, string>> = {
+  accounts: 'Accounts',
+  budgets: 'Budgets',
+  categories: 'Categories',
+  recurring: 'Recurring',
+  goals: 'Goals'
+};
+
+const MAIN_TABS: { id: FinanceSubTab; label: string; icon: typeof Home }[] = [
+  { id: 'overview', label: 'Home', icon: Home },
+  { id: 'transactions', label: 'Entries', icon: ListOrdered },
+  { id: 'reports', label: 'Reports', icon: PieChart },
+  { id: 'more', label: 'More', icon: LayoutGrid }
+];
 
 interface FinanceTrackerProps {
   selectedMonth: string; // YYYY-MM
@@ -64,16 +71,12 @@ export const FinanceTracker: React.FC<FinanceTrackerProps> = ({
   const [addModalType, setAddModalType] = useState<FinanceTransactionType>('expense');
   const [transactionToEdit, setTransactionToEdit] = useState<FinanceTransaction | null>(null);
 
-  const subTabs = [
-    { id: 'overview' as FinanceSubTab, label: 'Overview', icon: LayoutDashboard },
-    { id: 'transactions' as FinanceSubTab, label: 'Transactions', icon: ListOrdered },
-    { id: 'accounts' as FinanceSubTab, label: 'Accounts', icon: Wallet },
-    { id: 'budgets' as FinanceSubTab, label: 'Budgets', icon: Flame },
-    { id: 'categories' as FinanceSubTab, label: 'Categories', icon: Tag },
-    { id: 'recurring' as FinanceSubTab, label: 'Recurring', icon: Repeat },
-    { id: 'goals' as FinanceSubTab, label: 'Goals', icon: Target },
-    { id: 'reports' as FinanceSubTab, label: 'Reports', icon: PieChart },
-  ];
+  const goTo = (tab: FinanceSubTab) => {
+    setActiveSubTab(tab);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
+  };
+  const moreScreenTitle = MORE_SCREENS[activeSubTab];
+  const highlightedTab: FinanceSubTab = moreScreenTitle ? 'more' : activeSubTab;
 
   const handleOpenAddModalWithType = (type: FinanceTransactionType = 'expense') => {
     setTransactionToEdit(null);
@@ -87,51 +90,53 @@ export const FinanceTracker: React.FC<FinanceTrackerProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      {/* 1. REUSABLE PAGE HEADER */}
+    <div className="space-y-4">
       <div className="no-print">
-      <PageHeader
-        title="Personal Finance"
-        subtitle="Manage your money, build a better tomorrow"
-        icon={WalletCards}
-        selectedMonth={selectedMonth}
-        onMonthChange={setSelectedMonth}
-        secondaryAction={{
-          label: 'Voice Entry',
-          icon: Mic,
-          onClick: () => setIsVoiceModalOpen(true)
-        }}
-        primaryAction={{
-          label: '+ Add Transaction',
-          icon: Plus,
-          onClick: () => handleOpenAddModalWithType('expense')
-        }}
-      />
+        <PageHeader
+          title="Finance (Hisaab)"
+          subtitle="Aamdani, kharcha aur bachat"
+          icon={WalletCards}
+          selectedMonth={selectedMonth}
+          onMonthChange={setSelectedMonth}
+        />
       </div>
 
-      {/* 2. SUB-NAVIGATION TABS */}
-      <nav aria-label="Finance sections" className="no-print bg-[#0B1D2C] p-1.5 rounded-2xl border border-[rgba(70,150,180,0.18)] shadow-sm flex items-center gap-1 overflow-x-auto no-scrollbar">
-        {subTabs.map(tab => {
+      <nav
+        aria-label="Finance sections"
+        className="no-print grid grid-cols-4 gap-1 bg-[#0B1D2C] p-1 rounded-2xl border border-[rgba(70,150,180,0.18)] -mt-2"
+      >
+        {MAIN_TABS.map(tab => {
           const Icon = tab.icon;
-          const isActive = activeSubTab === tab.id;
-
+          const isActive = highlightedTab === tab.id;
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveSubTab(tab.id)}
+              type="button"
+              onClick={() => goTo(tab.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`flex-1 min-w-[85px] py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
+              className={`py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors border ${
                 isActive
-                  ? 'bg-[rgba(24,230,190,0.12)] text-[#18E6BE] border border-[rgba(24,230,190,0.32)] shadow-[0_0_12px_rgba(24,230,190,0.2)]'
-                  : 'text-[#A9BDCC] hover:bg-[#102638] hover:text-[#F4F8FB]'
+                  ? 'bg-[rgba(24,230,190,0.12)] text-[#18E6BE] border-[rgba(24,230,190,0.32)]'
+                  : 'text-[#A9BDCC] border-transparent hover:bg-[#102638] hover:text-[#F4F8FB]'
               }`}
             >
-              <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-[#18E6BE]' : 'text-[#6F899B]'}`} />
+              <Icon className="w-4 h-4" aria-hidden="true" />
               <span>{tab.label}</span>
             </button>
           );
         })}
       </nav>
+
+      {moreScreenTitle && (
+        <button
+          type="button"
+          onClick={() => goTo('more')}
+          className="no-print flex items-center gap-1 text-sm font-bold text-[#A9BDCC] hover:text-[#18E6BE]"
+        >
+          <ChevronLeft className="w-4 h-4" aria-hidden="true" /> More
+          <span className="text-[#6F899B] font-semibold">/ {moreScreenTitle}</span>
+        </button>
+      )}
 
       {/* 3. ACTIVE SUB-VIEW CONTENT */}
       {activeSubTab === 'overview' && (
@@ -139,7 +144,7 @@ export const FinanceTracker: React.FC<FinanceTrackerProps> = ({
           selectedMonth={selectedMonth}
           onOpenVoiceModal={() => setIsVoiceModalOpen(true)}
           onOpenAddModal={handleOpenAddModalWithType}
-          onNavigateToSubTab={(tab) => setActiveSubTab(tab)}
+          onNavigateToSubTab={goTo}
           onSelectTransactionToEdit={handleSelectTransactionToEdit}
         />
       )}
@@ -171,7 +176,18 @@ export const FinanceTracker: React.FC<FinanceTrackerProps> = ({
       )}
 
       {activeSubTab === 'recurring' && (
-        <RecurringView />
+        <div className="space-y-4">
+          <RecurringView />
+          <CashFlowForecastCard />
+        </div>
+      )}
+
+      {activeSubTab === 'more' && (
+        <FinanceMoreView
+          selectedMonth={selectedMonth}
+          onNavigate={goTo}
+          onOpenTransfer={() => handleOpenAddModalWithType('transfer')}
+        />
       )}
 
       {activeSubTab === 'goals' && (

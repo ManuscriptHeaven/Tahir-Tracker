@@ -1,17 +1,9 @@
 import React, { useState, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/db';
-import { 
-  Search, 
-  Plus, 
-  Copy, 
-  Trash2, 
-  FileText 
-} from 'lucide-react';
+import { Search, Copy, Trash2, SlidersHorizontal } from 'lucide-react';
 import { FinanceTransaction, FinanceTransactionType } from '../../types';
-import { formatCurrency } from '../../utils/formatters';
-import { getTodayLocalDateStr, addDaysLocalDate } from '../../utils/dateTime';
-import { SmartQuickEntryBar } from './SmartQuickEntryBar';
+import { DayGroupList, EMPTY_LIST, financeCard, formatAmount, groupByDay, sortNewestFirst } from './financeUi';
 
 interface TransactionsViewProps {
   selectedMonth: string; // YYYY-MM
@@ -22,7 +14,6 @@ interface TransactionsViewProps {
 
 export const TransactionsView: React.FC<TransactionsViewProps> = ({
   selectedMonth,
-  onOpenVoiceModal,
   onOpenAddModal,
   onSelectTransactionToEdit
 }) => {
@@ -31,10 +22,11 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedAccount, setSelectedAccount] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('month');
+  const [showFilters, setShowFilters] = useState(false);
 
-  const accounts = useLiveQuery(() => db.finance_accounts.toArray()) || [];
-  const categories = useLiveQuery(() => db.finance_categories.toArray()) || [];
-  const allTransactions = useLiveQuery(() => db.finance_transactions.toArray()) || [];
+  const accounts = useLiveQuery(() => db.finance_accounts.toArray()) || EMPTY_LIST;
+  const categories = useLiveQuery(() => db.finance_categories.toArray()) || EMPTY_LIST;
+  const allTransactions = useLiveQuery(() => db.finance_transactions.toArray()) || EMPTY_LIST;
 
   // Filter transactions
   const filteredTransactions = useMemo(() => {
@@ -76,45 +68,25 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       }
 
       return true;
-    }).sort((a, b) => new Date(b.transactionDate).getTime() - new Date(a.transactionDate).getTime() || b.id.localeCompare(a.id));
+    }).sort(sortNewestFirst);
   }, [allTransactions, selectedMonth, dateFilter, typeFilter, selectedCategory, selectedAccount, searchTerm]);
 
-  // Group transactions by date relative labels
-  const groupedTransactions = useMemo(() => {
-    const today = getTodayLocalDateStr();
-    const yesterday = addDaysLocalDate(today, -1);
+  const groupedTransactions = useMemo(() => groupByDay(filteredTransactions), [filteredTransactions]);
 
-    const groups: { label: string; date: string; transactions: FinanceTransaction[] }[] = [];
-    const map = new Map<string, FinanceTransaction[]>();
-
-    filteredTransactions.forEach(tx => {
-      const list = map.get(tx.transactionDate) || [];
-      list.push(tx);
-      map.set(tx.transactionDate, list);
+  const typeCounts = useMemo(() => {
+    const counts = { all: 0, expense: 0, income: 0, transfer: 0 };
+    allTransactions.forEach(tx => {
+      if (tx.status === 'cancelled') return;
+      if (dateFilter === 'month' && !tx.transactionDate.startsWith(selectedMonth)) return;
+      counts.all += 1;
+      counts[tx.transactionType] += 1;
     });
-
-    map.forEach((txList, dateStr) => {
-      let label = dateStr;
-      if (dateStr === today) label = 'TODAY';
-      else if (dateStr === yesterday) label = 'YESTERDAY';
-      else {
-        const d = new Date(dateStr);
-        label = d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-      }
-
-      groups.push({
-        label,
-        date: dateStr,
-        transactions: txList
-      });
-    });
-
-    return groups;
-  }, [filteredTransactions]);
+    return counts;
+  }, [allTransactions, dateFilter, selectedMonth]);
 
   const handleDelete = async (txId: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm('Are you sure you want to delete this transaction?')) {
+    if (confirm('Yeh entry delete karni hai?')) {
       await db.finance_transactions.delete(txId);
     }
   };
@@ -141,265 +113,183 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     .filter(t => t.transactionType === 'expense')
     .reduce((sum, t) => sum + t.amount, 0);
 
+  const hasExtraFilters = selectedCategory !== 'all' || selectedAccount !== 'all' || dateFilter !== 'month';
+  const typePills: { id: 'all' | FinanceTransactionType; label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'expense', label: 'Kharcha' },
+    { id: 'income', label: 'Aamdani' },
+    { id: 'transfer', label: 'Transfer' }
+  ];
+
   return (
-    <div className="space-y-4">
-      {/* 1. SMART QUICK ENTRY BAR */}
-      <SmartQuickEntryBar
-        onOpenVoiceModal={onOpenVoiceModal}
-        onOpenAddModal={onOpenAddModal}
-        onTransactionSaved={() => {}}
-      />
-
-      {/* 2. SEARCH & FILTER CONTROLS */}
-      <div className="bg-[#0B1D2C] rounded-2xl p-4 sm:p-5 border border-[rgba(70,150,180,0.18)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] space-y-3.5">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-          {/* Search Input */}
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-[#6F899B] absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search description, category, amount..."
-              className="w-full pl-9 pr-3 py-2 bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl text-xs sm:text-sm font-semibold text-[#F4F8FB] placeholder-[#6F899B] focus:outline-none focus:border-[#18E6BE]"
-            />
-          </div>
-
-          {/* Action Buttons */}
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <button
-              onClick={onOpenVoiceModal}
-              className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-[#102638] hover:bg-[#122B3E] text-[#18E6BE] border border-[rgba(24,230,190,0.25)] font-bold text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-            >
-              <span>🎙️ Voice</span>
-            </button>
-
-            <button
-              onClick={() => onOpenAddModal('expense')}
-              className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-[#18E6BE] hover:bg-[#23F2CB] text-[#06131F] font-bold text-xs flex items-center justify-center gap-1.5 shadow-[0_0_15px_rgba(24,230,190,0.25)] active:scale-95 transition-all"
-            >
-              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>+ Transaction</span>
-            </button>
-          </div>
+    <div className="space-y-3 pb-6">
+      {/* Search + filters */}
+      <div className="flex gap-2">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-[#6F899B] absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <input
+            type="search"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            aria-label="Search entries"
+            placeholder="Search: chai, 500, HBL…"
+            className="w-full pl-10 pr-3 py-2.5 bg-[#091A28] border border-[rgba(70,150,180,0.25)] rounded-2xl text-sm text-[#F4F8FB] placeholder-[#6F899B] focus:outline-none focus:border-[#18E6BE]"
+          />
         </div>
+        <button
+          type="button"
+          onClick={() => setShowFilters(v => !v)}
+          aria-expanded={showFilters}
+          className={`px-3 rounded-2xl border text-xs font-bold flex items-center gap-1.5 ${
+            hasExtraFilters || showFilters
+              ? 'bg-[rgba(24,230,190,0.12)] text-[#18E6BE] border-[rgba(24,230,190,0.32)]'
+              : 'bg-[#0B1D2C] text-[#A9BDCC] border-[rgba(70,150,180,0.25)]'
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+          Filter{hasExtraFilters ? ' •' : ''}
+        </button>
+      </div>
 
-        {/* Filter Type Pills: All, Income, Expenses, Transfers */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-          {[
-            { id: 'all' as const, label: 'All Transactions' },
-            { id: 'expense' as const, label: 'Expenses' },
-            { id: 'income' as const, label: 'Income' },
-            { id: 'transfer' as const, label: 'Transfers' },
-          ].map(tab => (
-            <button
-              key={tab.id}
-              onClick={() => setTypeFilter(tab.id)}
-              className={`py-1.5 px-3 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
-                typeFilter === tab.id
-                  ? 'bg-[rgba(24,230,190,0.12)] text-[#18E6BE] border border-[rgba(24,230,190,0.3)] shadow-[0_0_10px_rgba(24,230,190,0.2)]'
-                  : 'bg-[#102638] text-[#A9BDCC] hover:bg-[#122B3E] hover:text-[#F4F8FB]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Dropdown Filters: Category, Account, Date */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-[rgba(70,150,180,0.12)] text-xs">
-          <div>
-            <label className="text-[10px] font-bold text-[#6F899B] uppercase">Category</label>
+      {showFilters && (
+        <div className={`${financeCard} p-3 grid grid-cols-2 gap-2 text-xs`}>
+          <label className="block">
+            <span className="text-[10px] font-bold text-[#6F899B] uppercase">Category</span>
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="w-full mt-0.5 px-2.5 py-1.5 bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl font-bold text-[#F4F8FB]"
+              className="w-full mt-0.5 px-2.5 py-2 bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl font-bold text-[#F4F8FB]"
             >
-              <option value="all">All Categories</option>
+              <option value="all">All categories</option>
               {categories.map(c => (
                 <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
               ))}
             </select>
-          </div>
-
-          <div>
-            <label className="text-[10px] font-bold text-[#6F899B] uppercase">Account</label>
+          </label>
+          <label className="block">
+            <span className="text-[10px] font-bold text-[#6F899B] uppercase">Account</span>
             <select
               value={selectedAccount}
               onChange={(e) => setSelectedAccount(e.target.value)}
-              className="w-full mt-0.5 px-2.5 py-1.5 bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl font-bold text-[#F4F8FB]"
+              className="w-full mt-0.5 px-2.5 py-2 bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl font-bold text-[#F4F8FB]"
             >
-              <option value="all">All Accounts</option>
+              <option value="all">All accounts</option>
               {accounts.map(a => (
                 <option key={a.id} value={a.id}>{a.icon || '💳'} {a.name}</option>
               ))}
             </select>
-          </div>
-
-          <div className="col-span-2 sm:col-span-1">
-            <label className="text-[10px] font-bold text-[#6F899B] uppercase">Time Range</label>
+          </label>
+          <label className="block col-span-2">
+            <span className="text-[10px] font-bold text-[#6F899B] uppercase">Time</span>
             <select
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
-              className="w-full mt-0.5 px-2.5 py-1.5 bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl font-bold text-[#F4F8FB]"
+              className="w-full mt-0.5 px-2.5 py-2 bg-[#091A28] border border-[rgba(70,150,180,0.2)] rounded-xl font-bold text-[#F4F8FB]"
             >
-              <option value="month">Current Month ({selectedMonth})</option>
-              <option value="all">All Time</option>
+              <option value="month">Selected month</option>
+              <option value="all">All time</option>
             </select>
-          </div>
-        </div>
-
-        {/* Quick Filter Totals Banner */}
-        <div className="flex items-center justify-between text-xs pt-2 border-t border-[rgba(70,150,180,0.12)] text-[#6F899B]">
-          <span>Found {filteredTransactions.length} records</span>
-          <div className="flex items-center gap-3">
-            <span>Income: <strong className="text-[#14E6AA]">+{formatCurrency(totalFilteredIncome)}</strong></span>
-            <span>Expense: <strong className="text-[#FF627B]">-{formatCurrency(totalFilteredExpense)}</strong></span>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. GROUPED TRANSACTION LIST */}
-      <div className="space-y-4">
-        {groupedTransactions.length > 0 ? (
-          groupedTransactions.map(group => (
-            <div key={group.date} className="space-y-2">
-              <div className="flex items-center gap-2 px-1">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-[#6F899B]">
-                  {group.label}
-                </h4>
-                <div className="flex-1 h-px bg-[rgba(70,150,180,0.15)]" />
-                <span className="text-[10px] text-[#6F899B] font-bold">
-                  {group.transactions.length} item{group.transactions.length > 1 ? 's' : ''}
-                </span>
-              </div>
-
-              <div className="bg-[#0B1D2C] rounded-2xl border border-[rgba(70,150,180,0.18)] shadow-[0_8px_24px_rgba(0,0,0,0.22)] divide-y divide-[rgba(70,150,180,0.1)] overflow-hidden">
-                {group.transactions.map(tx => {
-                  const isIncome = tx.transactionType === 'income';
-                  const isTransfer = tx.transactionType === 'transfer';
-                  const category = categories.find(c => c.id === tx.categoryId);
-
-                  return (
-                    <div
-                      key={tx.id}
-                      onClick={() => onSelectTransactionToEdit(tx)}
-                      className="p-3.5 sm:p-4 flex items-center justify-between hover:bg-[#102638] cursor-pointer transition-colors group"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        {/* Icon */}
-                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-base shrink-0 border ${
-                          isIncome 
-                            ? 'bg-[rgba(20,230,170,0.12)] text-[#14E6AA] border-[rgba(20,230,170,0.25)]' 
-                            : isTransfer 
-                            ? 'bg-[rgba(57,175,255,0.12)] text-[#39AFFF] border-[rgba(57,175,255,0.25)]' 
-                            : 'bg-[rgba(255,98,123,0.12)] text-[#FF627B] border-[rgba(255,98,123,0.25)]'
-                        }`}>
-                          {category?.icon || (isIncome ? '💵' : isTransfer ? '⇄' : '🛍️')}
-                        </div>
-
-                        {/* Title & Subtitle */}
-                        <div className="min-w-0">
-                          <div className="font-bold text-[#F4F8FB] text-sm truncate group-hover:text-[#18E6BE] transition-colors">
-                            {tx.description}
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-[#6F899B] mt-0.5 flex-wrap">
-                            <span className="font-semibold text-[#A9BDCC]">{tx.categoryName || 'General'}</span>
-                            <span>•</span>
-                            <span className="px-1.5 py-0.5 bg-[#091A28] border border-[rgba(70,150,180,0.15)] text-[#A9BDCC] rounded-md font-bold text-[10px]">
-                              {tx.accountName || 'Cash'} {isTransfer && `→ ${tx.transferToAccountName || 'Bank'}`}
-                            </span>
-                            {tx.status === 'pending' && (
-                              <span className="text-[10px] text-[#F7B733] bg-[rgba(247,183,51,0.12)] border border-[rgba(247,183,51,0.28)] px-1.5 py-0.5 rounded font-bold">
-                                ⏳ Pending
-                              </span>
-                            )}
-                            {tx.source === 'voice' && (
-                              <span className="text-[10px] text-[#18E6BE] bg-[rgba(24,230,190,0.12)] border border-[rgba(24,230,190,0.25)] px-1.5 py-0.5 rounded font-bold">
-                                🎙️ Voice
-                              </span>
-                            )}
-                            {tx.attachmentNote && (
-                              <span className="text-[10px] text-[#6F899B] flex items-center gap-0.5">
-                                <FileText className="w-3 h-3" />
-                                {tx.attachmentNote}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Amount & Actions */}
-                      <div className="flex items-center gap-3 shrink-0 ml-2">
-                        <div className="text-right">
-                          <div className={`text-sm sm:text-base font-extrabold tabular-nums ${
-                            isIncome 
-                              ? 'text-[#14E6AA]' 
-                              : isTransfer 
-                              ? 'text-[#39AFFF]' 
-                              : 'text-[#FF627B]'
-                          }`}>
-                            {isIncome ? '+' : isTransfer ? '⇄ ' : '-'}
-                            {formatCurrency(tx.amount)}
-                          </div>
-                          <div className="text-[10px] text-[#6F899B]">
-                            {tx.transactionDate}
-                          </div>
-                        </div>
-
-                        {tx.status === 'pending' && (
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); db.finance_transactions.update(tx.id, { status: 'completed', updatedAt: new Date().toISOString() }); }}
-                            className="px-2.5 py-2 rounded-lg bg-[rgba(24,230,190,0.12)] text-[#18E6BE] border border-[rgba(24,230,190,0.3)] text-[11px] font-bold shrink-0"
-                            title="Mark as completed"
-                          >
-                            ✓ Done
-                          </button>
-                        )}
-
-                        {/* Quick action icons */}
-                        <div className="hidden sm:flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button
-                            onClick={(e) => handleDuplicate(tx, e)}
-                            className="p-1.5 rounded-lg text-[#6F899B] hover:text-[#F4F8FB] hover:bg-[#122B3E] transition-colors"
-                            title="Duplicate"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={(e) => handleDelete(tx.id, e)}
-                            className="p-1.5 rounded-lg text-[#6F899B] hover:text-[#FF627B] hover:bg-[rgba(255,98,123,0.1)] transition-colors"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))
-        ) : (
-          <div className="bg-[#0B1D2C] rounded-2xl p-12 text-center border border-[rgba(70,150,180,0.18)] space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-[#102638] text-[#6F899B] flex items-center justify-center mx-auto text-xl">
-              🔍
-            </div>
-            <h3 className="font-bold text-[#F4F8FB] text-base">No Transactions Found</h3>
-            <p className="text-xs text-[#6F899B] max-w-sm mx-auto">
-              No transactions match your search or filters for this month.
-            </p>
+          </label>
+          {hasExtraFilters && (
             <button
-              onClick={() => onOpenAddModal('expense')}
-              className="px-4 py-2 bg-[#18E6BE] hover:bg-[#23F2CB] text-[#06131F] rounded-xl text-xs font-bold shadow-[0_0_15px_rgba(24,230,190,0.25)] transition-all"
+              type="button"
+              onClick={() => { setSelectedCategory('all'); setSelectedAccount('all'); setDateFilter('month'); }}
+              className="col-span-2 py-2 rounded-xl text-[#18E6BE] font-bold"
             >
-              + Add Transaction Now
+              Clear filters
             </button>
-          </div>
-        )}
+          )}
+        </div>
+      )}
+
+      {/* Type pills */}
+      <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-1 px-1" role="group" aria-label="Entry type">
+        {typePills.map(pill => {
+          const active = typeFilter === pill.id;
+          return (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => setTypeFilter(pill.id)}
+              aria-pressed={active}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold border ${
+                active
+                  ? 'bg-[#18E6BE] text-[#06131F] border-[#18E6BE]'
+                  : 'bg-[#0B1D2C] text-[#F4F8FB] border-[rgba(70,150,180,0.25)]'
+              }`}
+            >
+              {pill.label} <span className={active ? '' : 'text-[#6F899B]'}>{typeCounts[pill.id]}</span>
+            </button>
+          );
+        })}
       </div>
+
+      {/* Totals */}
+      <div className="flex justify-between text-xs rounded-xl bg-[#0B1D2C] border border-[rgba(70,150,180,0.15)] px-3 py-2 font-bold">
+        <span className="text-[#14E6AA]">Aaya {formatAmount(totalFilteredIncome)}</span>
+        <span className="text-[#6F899B] font-semibold">{filteredTransactions.length} entries</span>
+        <span className="text-[#FF8296]">Gaya {formatAmount(totalFilteredExpense)}</span>
+      </div>
+
+      {/* List */}
+      {groupedTransactions.length > 0 ? (
+        <div className={`${financeCard} px-4 py-2`}>
+          <DayGroupList
+            groups={groupedTransactions}
+            categories={categories}
+            onSelect={onSelectTransactionToEdit}
+            showDayTotal
+            renderActions={(tx) => (
+              <>
+                {tx.status === 'pending' && (
+                  <button
+                    type="button"
+                    onClick={() => db.finance_transactions.update(tx.id, { status: 'completed', updatedAt: new Date().toISOString() })}
+                    className="px-2.5 py-1.5 rounded-lg bg-[rgba(24,230,190,0.12)] text-[#18E6BE] border border-[rgba(24,230,190,0.3)] text-[11px] font-bold shrink-0"
+                    title="Mark as done"
+                  >
+                    ✓ Done
+                  </button>
+                )}
+                <div className="hidden sm:flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <button
+                    type="button"
+                    onClick={(e) => handleDuplicate(tx, e)}
+                    className="p-1.5 rounded-lg text-[#6F899B] hover:text-[#F4F8FB] hover:bg-[#122B3E]"
+                    title="Copy to today"
+                    aria-label="Copy to today"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDelete(tx.id, e)}
+                    className="p-1.5 rounded-lg text-[#6F899B] hover:text-[#FF627B] hover:bg-[rgba(255,98,123,0.1)]"
+                    title="Delete"
+                    aria-label="Delete"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            )}
+          />
+        </div>
+      ) : (
+        <div className={`${financeCard} p-10 text-center space-y-3`}>
+          <div className="text-3xl" aria-hidden="true">🔍</div>
+          <p className="text-sm text-[#A9BDCC]">
+            {searchTerm || typeFilter !== 'all' || hasExtraFilters ? 'Is search/filter se koi entry nahi mili.' : 'Is mahine ki koi entry nahi.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => onOpenAddModal('expense')}
+            className="px-4 py-2 bg-[#18E6BE] text-[#06131F] rounded-xl text-sm font-bold"
+          >
+            + Entry likho
+          </button>
+        </div>
+      )}
     </div>
   );
 };
