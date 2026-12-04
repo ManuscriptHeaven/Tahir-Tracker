@@ -22,7 +22,6 @@ import {
   Trash2,
   Calendar,
   ChevronRight,
-  ShieldCheck,
   CreditCard,
   CheckCircle2,
   Wallet,
@@ -30,6 +29,7 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
 import { MetricCard } from '../ui/MetricCard';
+import { MilkDayRow, MilkPersonEntry, getMilkDayState, statusForKg } from './MilkEntryUi';
 
 interface MilkTrackerProps {
   selectedMonth: string; // YYYY-MM
@@ -96,9 +96,6 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
     setSelectedDayForEdit(null);
   }, [selectedMonth]);
 
-  // Temporary edits within the modal before saving or immediate reactive update
-  const [customInputs, setCustomInputs] = useState<{ [consumerId: string]: string }>({});
-
   // Days for the selected month
   const monthDays = getDaysInMonth(selectedMonth);
 
@@ -111,51 +108,21 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
   // Open day delivery sheet for a specific day
   const handleOpenDayModal = (day: { day: number; dateStr: string; dayOfWeek: string }) => {
     setSelectedDayForEdit(day);
-    const initialInputs: { [id: string]: string } = {};
-    consumers.forEach(c => {
-      const key = `${day.dateStr}_${c.id}`;
-      const log = logMap.get(key);
-      initialInputs[c.id] = log ? log.actualKg.toString() : c.defaultDailyKg.toString();
-    });
-    setCustomInputs(initialInputs);
   };
 
-  // Set status for a consumer in the day modal
-  const handleSetStatusInModal = async (
-    dateStr: string,
-    consumer: MilkConsumer,
-    status: 'supplied' | 'missed' | 'custom',
-    customKgValue?: number
-  ) => {
+  // Save a typed / stepped amount: 0 = missed, quota = supplied, other = custom
+  const handleSetKg = async (dateStr: string, consumer: MilkConsumer, kg: number) => {
     if (!isMilkDayActive(consumer, dateStr)) return;
-    const key = `${dateStr}_${consumer.id}`;
-    let kg = Number(consumer.defaultDailyKg);
-
-    if (status === 'missed') {
-      kg = 0;
-    } else if (status === 'custom') {
-      if (customKgValue !== undefined && !isNaN(customKgValue)) {
-        kg = Number(customKgValue);
-      } else {
-        const inputStr = customInputs[consumer.id];
-        const parsed = inputStr !== undefined ? parseFloat(inputStr) : consumer.defaultDailyKg;
-        kg = !isNaN(parsed) && parsed >= 0 ? Number(parsed) : Number(consumer.defaultDailyKg);
-      }
-    } else {
-      kg = Number(consumer.defaultDailyKg);
-    }
-
-    const logEntry: MilkDailyLog = {
-      id: key,
+    const safeKg = Math.max(0, Number(kg) || 0);
+    await db.milk_logs.put({
+      id: `${dateStr}_${consumer.id}`,
       date: dateStr,
       consumerId: consumer.id,
       consumerName: consumer.name,
-      status: status,
-      actualKg: Number(kg),
+      status: statusForKg(consumer, safeKg),
+      actualKg: safeKg,
       ratePerKg: Number(ratePerKg)
-    };
-
-    await db.milk_logs.put(logEntry);
+    });
   };
 
   // Mark all consumers as supplied for the open day
@@ -191,7 +158,6 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
         ratePerKg: ratePerKg
       });
     }
-    alert("Today's milk delivery marked for all active people!");
   };
 
   // Bulk fill month
@@ -444,14 +410,14 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
       {/* 1. PAGE HEADER */}
       <PageHeader
         icon={Milk}
-        title="Milk Tracking"
-        subtitle="Safe tap-to-manage delivery calendar, missed logs, and monthly billing."
+        title="Doodh (Milk)"
+        subtitle="Roz ka doodh, kam/zyada aur mahine ka bill"
         primaryAction={{
-          label: currentMonthRecord ? "Update Settlement" : "Record Settlement",
+          label: currentMonthRecord ? "Payment update" : "Payment likhein",
           onClick: handleOpenPaymentModal
         }}
         secondaryAction={{
-          label: `Rate: ${ratePerKg} PKR/kg`,
+          label: `Rate ${ratePerKg}/kg`,
           icon: Settings2,
           onClick: () => {
             setNewRateInput(ratePerKg.toString());
@@ -464,7 +430,7 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
           className="px-3.5 py-2 rounded-xl bg-[#102638] hover:bg-[#16344d] text-cyan-300 font-semibold text-xs flex items-center gap-1.5 transition-all border border-cyan-500/20"
         >
           <Plus className="w-3.5 h-3.5 text-[#18E6BE]" />
-          <span>Manage People</span>
+          <span>Log (People)</span>
         </button>
 
         {onOpenReport && (
@@ -473,13 +439,46 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
             className="px-3.5 py-2 rounded-xl bg-[#102638] hover:bg-[#16344d] text-cyan-300 font-semibold text-xs flex items-center gap-1.5 transition-all border border-cyan-500/20"
           >
             <FileText className="w-3.5 h-3.5 text-[#18E6BE]" />
-            <span>Milk Report</span>
+            <span>Report</span>
           </button>
         )}
       </PageHeader>
 
+      {/* 1b. AAJ KA DOODH: quick entry for today */}
+      {isTodayInSelectedMonth && consumers.length > 0 && (
+        <div className="bg-[#0B1D2C] rounded-3xl p-4 border border-cyan-500/30 shadow-[0_8px_24px_rgba(0,0,0,0.22)] space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="font-bold text-slate-100 text-base">Aaj ka doodh</h3>
+              <p className="text-[11px] text-slate-400">{formatDate(todayStr, 'short')} · Kam ya zyada ho to - / + dabayein</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleMarkTodayAllSupplied}
+              className="px-3 h-9 rounded-xl bg-teal-950/60 text-teal-300 text-xs font-bold flex items-center gap-1.5 border border-teal-500/40 shrink-0 active:scale-95"
+            >
+              <CheckCheck className="w-3.5 h-3.5" /> Sab pura
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+            {consumers.map(c => isMilkDayActive(c, todayStr) ? (
+              <MilkPersonEntry
+                key={c.id}
+                consumer={c}
+                state={getMilkDayState(c, logMap.get(`${todayStr}_${c.id}`))}
+                onSetKg={(kg) => handleSetKg(todayStr, c, kg)}
+              />
+            ) : (
+              <div key={c.id} className="p-3 rounded-2xl border border-slate-800 text-xs text-slate-400">
+                {c.name}: shuru {formatDate(getMilkStartDate(c, selectedMonth), 'short')} se
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 2. MAIN MONTHLY STAT CARDS (4 CARDS MATCHING PANEL 5) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="hidden md:grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* Card 1: Total Bill */}
         <MetricCard
           title="Total Milk Bill"
@@ -535,7 +534,7 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-bold text-slate-100 text-sm sm:text-base">
-                  Monthly Settlement & Milk Bill ({getMonthYearFormatted(selectedMonth)})
+                  Milk bill · {getMonthYearFormatted(selectedMonth)}
                 </h3>
                 <span className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-full border ${
                   paymentStatus === 'paid' ? 'bg-teal-500/20 text-teal-300 border-teal-500/40' :
@@ -545,7 +544,7 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
                   {paymentStatus === 'paid' ? 'Paid / Cleared' : paymentStatus === 'partial' ? 'Partially Paid' : 'Unpaid'}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="hidden sm:block text-xs text-slate-400 mt-0.5">
                 {currentMonthRecord?.paymentDate 
                   ? `Last recorded on ${formatDate(currentMonthRecord.paymentDate, 'short')} via ${currentMonthRecord.paymentMethod || 'Cash'}`
                   : 'Record payments made to the milkman and track carryover remaining'}
@@ -643,90 +642,53 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
         )}
       </div>
 
-      {/* 4. PERSON-WISE BREAKDOWN CARDS */}
-      <div className="bg-[#0B1D2C] rounded-2xl p-4 sm:p-5 border border-slate-700/50 shadow-sm">
-        <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-3">
-          Person-Wise Quota & Monthly Bill ({getMonthYearFormatted(selectedMonth)})
-        </h3>
-        <p className="text-xs text-slate-400 mb-3">Each person's start date applies only to this month. Days before it are excluded. Unmarked days from the start through month-end use the daily quota; mark missed or custom deliveries to adjust.</p>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {consumers.map(c => {
-            const stat = consumerStats[c.id];
-            return (
-              <div key={c.id} className="p-3.5 bg-[#071724] rounded-xl border border-slate-800 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-100 text-sm">{c.name}</span>
-                    <span className="text-xs bg-[#102638] text-cyan-300 border border-cyan-500/30 font-bold px-2 py-0.5 rounded-md">
-                      {c.defaultDailyKg} kg/day
-                    </span>
-                  </div>
-                  <button type="button" onClick={() => handleEditConsumer(c)}
-                    className="mt-2 text-xs text-cyan-300 underline underline-offset-2">
-                    Start: {formatDate(getMilkStartDate(c, selectedMonth), 'short')} · Edit
-                  </button>
-                  <div className="text-[11px] text-slate-400 mt-1">{stat.eligibleDays} eligible days · Start date included</div>
-                  <div className="mt-2 text-lg font-bold text-slate-100">
-                    {formatCurrency(stat.cost)}
-                  </div>
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800">
-                  <span>Supplied: <strong className="text-slate-200">{stat.suppliedKg} KG</strong></span>
-                  <span className="text-rose-400 font-medium">Missed: {stat.missedDays}d ({stat.missedKg}kg)</span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 5. SAFE TAP PROTECTION & ACTION SHORTCUTS BANNER */}
-      <div className="flex items-center justify-between gap-2 flex-wrap bg-[#0B1D2C] p-3.5 rounded-2xl border border-slate-700/50 shadow-sm">
-        <div className="flex items-center gap-2.5 text-xs text-slate-300">
-          <div className="w-7 h-7 rounded-lg bg-[#102638] text-cyan-400 border border-cyan-500/30 flex items-center justify-center font-bold">
-            <ShieldCheck className="w-4 h-4 text-[#18E6BE]" />
+      {/* 6. DAILY ATTENDANCE & DELIVERY TABLE */}
+      <div className="bg-[#0B1D2C] rounded-2xl border border-slate-700/50 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-cyan-400 shrink-0" />
+              <h3 className="font-bold text-slate-100 text-sm sm:text-base truncate">
+                Roz ka hisaab · {getMonthYearFormatted(selectedMonth)}
+              </h3>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">Kisi bhi din par tap karke kg likhein</p>
           </div>
-          <div>
-            <span className="font-bold text-slate-100">Safe Tap Protection Active</span>
-            <span className="hidden sm:inline text-slate-400"> • Tap any day row below to open the Day Delivery Sheet and update records safely without accidental toggles.</span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {isTodayInSelectedMonth && (
-            <button
-              onClick={handleMarkTodayAllSupplied}
-              className="px-3 py-1.5 rounded-xl bg-teal-950/60 hover:bg-teal-900/70 text-teal-300 text-xs font-bold flex items-center gap-1.5 transition-colors border border-teal-500/40"
-            >
-              <Check className="w-3.5 h-3.5 text-[#18E6BE]" />
-              <span>Mark Today Done</span>
-            </button>
-          )}
           <button
             onClick={handleMarkEntireMonthSupplied}
-            className="px-3 py-1.5 rounded-xl bg-[#102638] hover:bg-[#16344d] text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-colors border border-slate-700"
+            className="px-3 h-9 rounded-xl bg-[#102638] hover:bg-[#16344d] text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-colors border border-slate-700 shrink-0"
           >
             <CheckCheck className="w-3.5 h-3.5 text-cyan-400" />
             <span>Fill Month</span>
           </button>
         </div>
-      </div>
 
-      {/* 6. DAILY ATTENDANCE & DELIVERY TABLE */}
-      <div className="bg-[#0B1D2C] rounded-2xl border border-slate-700/50 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-cyan-400" />
-            <h3 className="font-bold text-slate-100 text-sm sm:text-base">
-              Daily Delivery Log — {getMonthYearFormatted(selectedMonth)}
-            </h3>
+        {/* Phone: one compact row per day */}
+        <div className="md:hidden divide-y divide-slate-800/80">
+          {monthDays.map(day => (
+            <MilkDayRow
+              key={day.dateStr}
+              dayLabel={String(day.day)}
+              weekday={day.dayOfWeek.slice(0, 3)}
+              isToday={day.dateStr === todayStr}
+              ratePerKg={ratePerKg}
+              onOpen={() => handleOpenDayModal(day)}
+              people={consumers.map(c => ({
+                consumer: c,
+                state: isMilkDayActive(c, day.dateStr) ? getMilkDayState(c, logMap.get(`${day.dateStr}_${c.id}`)) : null
+              }))}
+            />
+          ))}
+          <div className="flex items-center justify-between px-3 py-3 bg-[#071724] font-bold">
+            <span className="text-sm text-slate-300">Mahine ka total</span>
+            <span className="text-right">
+              <span className="block text-sm text-slate-100">{totalSuppliedKg} kg</span>
+              <span className="block text-xs text-teal-400">{formatCurrency(totalMonthlyAmount)}</span>
+            </span>
           </div>
-          <span className="text-xs font-medium text-slate-400">
-            {monthDays.length} Days Total
-          </span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs sm:text-sm">
             <thead>
               <tr className="bg-[#102638] text-slate-400 border-b border-slate-700/60 text-[11px] sm:text-xs uppercase font-semibold tracking-wider">
@@ -851,233 +813,96 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
         </div>
       </div>
 
-      {/* 7. MODAL: SAFE DAY DELIVERY MANAGER SHEET */}
-      {selectedDayForEdit && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-          <div className="bg-[#0B1D2C] rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-cyan-500/30 animate-in fade-in zoom-in duration-200 max-h-[90vh] flex flex-col">
-            {/* Sheet Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-[#102638] text-cyan-400 border border-cyan-500/30 flex items-center justify-center font-bold">
-                  <Calendar className="w-5 h-5 text-[#18E6BE]" />
-                </div>
+      {/* 4. PERSON-WISE BREAKDOWN CARDS */}
+      <div className="bg-[#0B1D2C] rounded-2xl p-4 sm:p-5 border border-slate-700/50 shadow-sm">
+        <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-3">
+          Har banda ka bill ({getMonthYearFormatted(selectedMonth)})
+        </h3>
+        <p className="text-xs text-slate-400 mb-3">Start date se pehle ke din bill mein nahi gine jate. Jo din mark nahi kiya, wo pura (roz ka quota) gina jata hai.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {consumers.map(c => {
+            const stat = consumerStats[c.id];
+            return (
+              <div key={c.id} className="p-3.5 bg-[#071724] rounded-xl border border-slate-800 flex flex-col justify-between">
                 <div>
-                  <h3 className="font-bold text-slate-100 text-base sm:text-lg leading-tight">
-                    Delivery for {selectedDayForEdit.day} {getMonthYearFormatted(selectedMonth)}
-                  </h3>
-                  <p className="text-xs text-slate-400 font-medium">
-                    {selectedDayForEdit.dayOfWeek} • Select delivery status for each person
-                  </p>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-100 text-sm">{c.name}</span>
+                    <span className="text-xs bg-[#102638] text-cyan-300 border border-cyan-500/30 font-bold px-2 py-0.5 rounded-md">
+                      {c.defaultDailyKg} kg/day
+                    </span>
+                  </div>
+                  <button type="button" onClick={() => handleEditConsumer(c)}
+                    className="mt-2 text-xs text-cyan-300 underline underline-offset-2">
+                    Start: {formatDate(getMilkStartDate(c, selectedMonth), 'short')} · Edit
+                  </button>
+                  <div className="text-[11px] text-slate-400 mt-1">{stat.eligibleDays} eligible days · Start date included</div>
+                  <div className="mt-2 text-lg font-bold text-slate-100">
+                    {formatCurrency(stat.cost)}
+                  </div>
                 </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-800">
+                  <span>Supplied: <strong className="text-slate-200">{stat.suppliedKg} KG</strong></span>
+                  <span className="text-rose-400 font-medium">Missed: {stat.missedDays}d ({stat.missedKg}kg)</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 7. DAY SHEET: bottom sheet on phone, dialog on desktop */}
+      {selectedDayForEdit && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 bg-black/75 backdrop-blur-sm"
+          onClick={(e) => { if (e.target === e.currentTarget) setSelectedDayForEdit(null); }}
+        >
+          <div className="bg-[#0B1D2C] w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 shadow-2xl border border-cyan-500/30 max-h-[88vh] flex flex-col pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div className="sm:hidden mx-auto w-10 h-1 rounded-full bg-slate-700 mb-3" />
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div className="min-w-0">
+                <h3 className="font-bold text-slate-100 text-base leading-tight">
+                  {selectedDayForEdit.dateStr === todayStr ? 'Aaj · ' : ''}{selectedDayForEdit.day} {getMonthYearFormatted(selectedMonth)}
+                </h3>
+                <p className="text-xs text-slate-400">{selectedDayForEdit.dayOfWeek} · Har banda ka doodh likhein</p>
               </div>
               <button
                 onClick={() => setSelectedDayForEdit(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-[#102638]"
+                aria-label="Close"
+                className="p-2 text-slate-400 hover:text-slate-200 rounded-xl hover:bg-[#102638] shrink-0"
               >
                 <XIcon className="w-5 h-5" />
               </button>
             </div>
 
-            {/* List of Consumers for this day with Segmented Pill Controls */}
-            <div className="flex-1 overflow-y-auto py-3 space-y-3.5 pr-1">
-              {consumers.map(consumer => {
-                if (!isMilkDayActive(consumer, selectedDayForEdit.dateStr)) return (
-                  <div key={consumer.id} className="p-3.5 rounded-xl border border-slate-800 text-sm text-slate-400">
-                    {consumer.name}: Not started · Starts {formatDate(getMilkStartDate(consumer, selectedMonth), 'short')}
-                  </div>
-                );
-                const key = `${selectedDayForEdit.dateStr}_${consumer.id}`;
-                const log = logMap.get(key);
-                const currentStatus = log ? log.status : 'supplied';
-                const currentKg = log ? log.actualKg : consumer.defaultDailyKg;
-
-                const isCustom = currentStatus === 'custom';
-                const isMissed = currentStatus === 'missed' || (!isCustom && currentKg === 0);
-                const isSupplied = !isCustom && !isMissed;
-
-                return (
-                  <div 
-                    key={consumer.id}
-                    className="p-3.5 bg-[#071724] rounded-xl border border-slate-800 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="font-bold text-slate-100 text-sm">{consumer.name}</div>
-                        <div className="text-[11px] text-slate-400">Default Quota: <strong className="text-slate-200">{consumer.defaultDailyKg} kg/day</strong></div>
-                      </div>
-
-                      <div className="text-right">
-                        <span className={`text-xs font-bold px-2.5 py-0.5 rounded-lg border ${
-                          isMissed 
-                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' 
-                            : isCustom 
-                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                            : 'bg-teal-500/20 text-teal-300 border-teal-500/40'
-                        }`}>
-                          {isMissed ? '0 KG (Missed)' : `${currentKg} KG`}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Segmented Selection Buttons */}
-                    <div className="grid grid-cols-3 gap-1.5 bg-[#0B1D2C] p-1 rounded-xl border border-slate-700">
-                      {/* 1. SUPPLIED */}
-                      <button
-                        type="button"
-                        onClick={() => handleSetStatusInModal(selectedDayForEdit.dateStr, consumer, 'supplied')}
-                        className={`py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 ${
-                          isSupplied
-                            ? 'bg-teal-500/20 text-teal-300 border border-teal-500/50 shadow-sm'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        <Check className="w-3.5 h-3.5 stroke-[3] text-teal-400" />
-                        <span>Full ({consumer.defaultDailyKg}kg)</span>
-                      </button>
-
-                      {/* 2. MISSED */}
-                      <button
-                        type="button"
-                        onClick={() => handleSetStatusInModal(selectedDayForEdit.dateStr, consumer, 'missed')}
-                        className={`py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 ${
-                          isMissed
-                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50 shadow-sm'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        <XIcon className="w-3.5 h-3.5 stroke-[3] text-rose-400" />
-                        <span>Missed (0kg)</span>
-                      </button>
-
-                      {/* 3. CUSTOM */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const val = parseFloat(customInputs[consumer.id]) || consumer.defaultDailyKg;
-                          handleSetStatusInModal(selectedDayForEdit.dateStr, consumer, 'custom', val);
-                        }}
-                        className={`py-2 px-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1 ${
-                          isCustom
-                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/50 shadow-sm'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        <Edit2 className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>Custom KG</span>
-                      </button>
-                    </div>
-
-                    {/* Inline Custom Input & Quick Steppers when Custom is selected */}
-                    {isCustom && (
-                      <div className="space-y-2 pt-2 bg-[#102638] p-3 rounded-xl border border-cyan-500/30">
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <label className="text-xs font-bold text-slate-200 whitespace-nowrap">
-                              Delivered Today (KG):
-                            </label>
-                            <input
-                              type="number"
-                              step="0.25"
-                              min="0"
-                              value={customInputs[consumer.id] !== undefined ? customInputs[consumer.id] : currentKg.toString()}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setCustomInputs(prev => ({ ...prev, [consumer.id]: val }));
-                                const num = parseFloat(val);
-                                if (!isNaN(num) && num >= 0) {
-                                  handleSetStatusInModal(selectedDayForEdit.dateStr, consumer, 'custom', num);
-                                }
-                              }}
-                              onBlur={(e) => {
-                                const val = e.target.value;
-                                const num = parseFloat(val);
-                                const validNum = !isNaN(num) && num >= 0 ? num : consumer.defaultDailyKg;
-                                setCustomInputs(prev => ({ ...prev, [consumer.id]: validNum.toString() }));
-                                handleSetStatusInModal(selectedDayForEdit.dateStr, consumer, 'custom', validNum);
-                              }}
-                              className="w-24 px-2.5 py-1.5 bg-[#071724] border border-cyan-500/40 rounded-lg text-sm font-bold text-slate-100 text-center focus:outline-none focus:border-cyan-400"
-                            />
-                          </div>
-
-                          {/* Quick Stepper Buttons */}
-                          <div className="flex items-center gap-1 ml-auto flex-wrap">
-                            {[-1, -0.5, +0.5, +1].map(step => (
-                              <button
-                                key={step}
-                                type="button"
-                                onClick={() => {
-                                  const currentVal = parseFloat(customInputs[consumer.id] !== undefined ? customInputs[consumer.id] : currentKg.toString()) || 0;
-                                  const newVal = Math.max(0, parseFloat((currentVal + step).toFixed(2)));
-                                  setCustomInputs(prev => ({ ...prev, [consumer.id]: newVal.toString() }));
-                                  handleSetStatusInModal(selectedDayForEdit.dateStr, consumer, 'custom', newVal);
-                                }}
-                                className="px-2 py-1 bg-[#071724] hover:bg-[#0c2236] border border-slate-700 text-cyan-300 rounded-lg text-xs font-bold transition-all shadow-xs cursor-pointer"
-                              >
-                                {step > 0 ? `+${step}` : step} kg
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Live calculation explanation */}
-                        <div className="flex items-center justify-between text-[11px] font-bold bg-[#071724] px-2.5 py-1.5 rounded-lg border border-slate-800">
-                          <span className="text-teal-400">
-                            ✓ Delivered: {currentKg} KG
-                          </span>
-                          <span className="text-rose-400">
-                            ✕ Missed: {Math.max(0, parseFloat((consumer.defaultDailyKg - currentKg).toFixed(2)))} KG
-                          </span>
-                          <span className="text-slate-500">
-                            (Quota: {consumer.defaultDailyKg}kg)
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+            <div className="flex-1 overflow-y-auto py-3 space-y-2">
+              {consumers.map(consumer => isMilkDayActive(consumer, selectedDayForEdit.dateStr) ? (
+                <MilkPersonEntry
+                  key={consumer.id}
+                  consumer={consumer}
+                  state={getMilkDayState(consumer, logMap.get(`${selectedDayForEdit.dateStr}_${consumer.id}`))}
+                  onSetKg={(kg) => handleSetKg(selectedDayForEdit.dateStr, consumer, kg)}
+                />
+              ) : (
+                <div key={consumer.id} className="p-3 rounded-2xl border border-slate-800 text-xs text-slate-400">
+                  {consumer.name}: shuru {formatDate(getMilkStartDate(consumer, selectedMonth), 'short')} se
+                </div>
+              ))}
             </div>
 
-            {/* Modal Footer */}
-            <div className="pt-3 border-t border-slate-800 flex items-center justify-between gap-2">
+            <div className="pt-3 border-t border-slate-800 grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => handleMarkDayAllSupplied(selectedDayForEdit.dateStr)}
-                className="px-3 py-2 text-xs font-bold text-teal-300 bg-teal-950/60 hover:bg-teal-900/70 rounded-xl border border-teal-500/30 transition-colors cursor-pointer"
+                className="h-11 text-sm font-bold text-teal-300 bg-teal-950/60 hover:bg-teal-900/70 rounded-xl border border-teal-500/30 flex items-center justify-center gap-1.5"
               >
-                Mark All Supplied (✓)
+                <CheckCheck className="w-4 h-4" /> Sab pura
               </button>
-
               <button
                 type="button"
-                onClick={async () => {
-                  if (selectedDayForEdit) {
-                    for (const consumer of consumers) {
-                      if (!isMilkDayActive(consumer, selectedDayForEdit.dateStr)) continue;
-                      const key = `${selectedDayForEdit.dateStr}_${consumer.id}`;
-                      const log = logMap.get(key);
-                      const currentStatus = log ? log.status : 'supplied';
-                      if (currentStatus === 'custom') {
-                        const raw = customInputs[consumer.id];
-                        const parsed = raw !== undefined ? parseFloat(raw) : (log ? log.actualKg : consumer.defaultDailyKg);
-                        const validKg = !isNaN(parsed) && parsed >= 0 ? Number(parsed) : Number(consumer.defaultDailyKg);
-                        await db.milk_logs.put({
-                          id: key,
-                          date: selectedDayForEdit.dateStr,
-                          consumerId: consumer.id,
-                          consumerName: consumer.name,
-                          status: 'custom',
-                          actualKg: validKg,
-                          ratePerKg: Number(ratePerKg)
-                        });
-                      }
-                    }
-                  }
-                  setSelectedDayForEdit(null);
-                }}
-                className="px-5 py-2 bg-[#18E6BE] hover:bg-[#23F2CB] text-slate-950 rounded-xl text-xs font-bold shadow-md shadow-[#18E6BE]/20 transition-all cursor-pointer"
+                onClick={() => setSelectedDayForEdit(null)}
+                className="h-11 bg-[#18E6BE] hover:bg-[#23F2CB] text-slate-950 rounded-xl text-sm font-bold shadow-md shadow-[#18E6BE]/20"
               >
-                Done & Save
+                Done
               </button>
             </div>
           </div>
