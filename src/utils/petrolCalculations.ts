@@ -401,3 +401,30 @@ export function calculateMonthlyPetrolStats(
     previousCompletedRefill
   };
 }
+
+/**
+ * Litres bought for a rupee amount at the pump ("Rs 2000 ka petrol").
+ * Rounded to 2 decimals, which is what pump meters show.
+ */
+export function litresFromAmount(amount: number, pricePerLitre: number): number {
+  if (!Number.isFinite(amount) || !Number.isFinite(pricePerLitre) || amount <= 0 || pricePerLitre <= 0) return 0;
+  return Math.round((amount / pricePerLitre) * 100) / 100;
+}
+
+/** The price per litre from the most recent refill, so the form starts with today's rate. */
+export function getLatestPricePerLitre(refills: PetrolRefill[], fallback = 0): number {
+  let latest: PetrolRefill | null = null;
+  for (const r of refills) {
+    if (!r.pricePerLitre || r.pricePerLitre <= 0) continue;
+    if (!latest || r.date > latest.date || (r.date === latest.date && (r.createdAt || '') > (latest.createdAt || ''))) {
+      latest = r;
+    }
+  }
+  return latest ? latest.pricePerLitre : fallback;
+}
+
+/** Percentage change from previous to current, or null when there is nothing to compare. */
+export function percentChange(current: number, previous: number): number | null {
+  if (!previous || previous <= 0) return null;
+  return Math.round(((current - previous) / previous) * 100);
+}

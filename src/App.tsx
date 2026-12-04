@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { NavTab, FinanceTransactionType } from './types';
 import {
   getActiveDb,
@@ -7,38 +7,49 @@ import {
   checkLegacyDataExists,
   initializeUserWorkspace
 } from './db/db';
-import { initSyncService, stopAllSyncActivity, syncWithSupabase } from './services/syncService';
+import { initSyncService, stopAllSyncActivity, syncWithSupabase, getLastSyncedTimestamp } from './services/syncService';
 import { getCurrentMonthYearStr } from './utils/dateTime';
 
-// Layout
+// Layout (always visible, loaded up front)
 import { Navbar } from './components/layout/Navbar';
 import { BottomNav } from './components/layout/BottomNav';
 import { TrackerSubNav } from './components/layout/TrackerSubNav';
 import { QuickAddSheet, QuickAddAction } from './components/layout/QuickAddSheet';
-import { AddEditTransactionModal } from './components/finance/AddEditTransactionModal';
+import type { ReportCategory } from './components/reports/ReportsView';
 
-// Views
+// The dashboard is the first screen, so it ships in the main bundle.
 import { Dashboard } from './components/dashboard/Dashboard';
-import { FinanceTracker } from './components/finance/FinanceTracker';
-import { UtilityTracker } from './components/utility/UtilityTracker';
-import { LoanTracker } from './components/loan/LoanTracker';
-import { MilkTracker } from './components/milk/MilkTracker';
-import { PetrolTracker } from './components/petrol/PetrolTracker';
-import { RentTracker } from './components/rent/RentTracker';
-import { ReportsView, ReportCategory } from './components/reports/ReportsView';
-import { SettingsView } from './components/settings/SettingsView';
-
-// AI Assistant
-import { AIAssistantModal } from './components/ai/AIAssistantModal';
 import { AIFloatingButton } from './components/ai/AIFloatingButton';
 
 // Authentication & Multi-Tenant Onboarding
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { LoginModal } from './components/auth/LoginModal';
-import { AuthWelcomeScreen } from './components/auth/AuthWelcomeScreen';
-import { OnboardingWizard } from './components/auth/OnboardingWizard';
-import { LegacyDataMigrationModal } from './components/auth/LegacyDataMigrationModal';
 import { useTrackerBranding } from './hooks/useTrackerBranding';
+
+// Every other screen and modal is split into its own chunk and only
+// downloaded when it is opened, so the app starts faster on phones.
+const named = <T extends Record<string, any>, K extends keyof T>(loader: () => Promise<T>, key: K) =>
+  lazy(() => loader().then((m) => ({ default: m[key] as React.ComponentType<any> })));
+
+const FinanceTracker = named(() => import('./components/finance/FinanceTracker'), 'FinanceTracker');
+const UtilityTracker = named(() => import('./components/utility/UtilityTracker'), 'UtilityTracker');
+const LoanTracker = named(() => import('./components/loan/LoanTracker'), 'LoanTracker');
+const MilkTracker = named(() => import('./components/milk/MilkTracker'), 'MilkTracker');
+const PetrolTracker = named(() => import('./components/petrol/PetrolTracker'), 'PetrolTracker');
+const RentTracker = named(() => import('./components/rent/RentTracker'), 'RentTracker');
+const ReportsView = named(() => import('./components/reports/ReportsView'), 'ReportsView');
+const SettingsView = named(() => import('./components/settings/SettingsView'), 'SettingsView');
+const AddEditTransactionModal = named(() => import('./components/finance/AddEditTransactionModal'), 'AddEditTransactionModal');
+const AIAssistantModal = named(() => import('./components/ai/AIAssistantModal'), 'AIAssistantModal');
+const LoginModal = named(() => import('./components/auth/LoginModal'), 'LoginModal');
+const AuthWelcomeScreen = named(() => import('./components/auth/AuthWelcomeScreen'), 'AuthWelcomeScreen');
+const OnboardingWizard = named(() => import('./components/auth/OnboardingWizard'), 'OnboardingWizard');
+const LegacyDataMigrationModal = named(() => import('./components/auth/LegacyDataMigrationModal'), 'LegacyDataMigrationModal');
+
+const ViewLoading: React.FC = () => (
+  <div className="flex items-center justify-center py-16" role="status" aria-label="Loading">
+    <div className="w-8 h-8 rounded-full border-2 border-[#18E6BE]/30 border-t-[#18E6BE] animate-spin" />
+  </div>
+);
 
 export const AppContent: React.FC = () => {
   const { trackerName, trackerInitials } = useTrackerBranding();
@@ -160,6 +171,7 @@ export const AppContent: React.FC = () => {
           />
         )}
 
+        <Suspense fallback={<ViewLoading />}>
         {isRentMode ? (
           <>
             {activeTab === 'rent' && (
@@ -244,6 +256,7 @@ export const AppContent: React.FC = () => {
             )}
           </>
         )}
+        </Suspense>
       </main>
 
       {!isRentMode && (
@@ -254,11 +267,15 @@ export const AppContent: React.FC = () => {
           />
 
           {/* AI Voice & Text Assistant Modal */}
+          {isAIAssistantOpen && (
+          <Suspense fallback={null}>
           <AIAssistantModal
             isOpen={isAIAssistantOpen}
             onClose={() => setIsAIAssistantOpen(false)}
-            onNavigate={(tab) => setActiveTab(tab)}
+            onNavigate={(tab: NavTab) => setActiveTab(tab)}
           />
+          </Suspense>
+          )}
 
           {/* Quick Add Bottom Sheet */}
           <QuickAddSheet
@@ -268,11 +285,15 @@ export const AppContent: React.FC = () => {
           />
 
           {/* Add a transaction straight from the bottom + button, from any tab */}
+          {quickTransactionType !== null && (
+          <Suspense fallback={null}>
           <AddEditTransactionModal
             isOpen={quickTransactionType !== null}
             onClose={() => setQuickTransactionType(null)}
             defaultType={quickTransactionType || 'expense'}
           />
+          </Suspense>
+          )}
         </>
       )}
 
@@ -284,11 +305,15 @@ export const AppContent: React.FC = () => {
       />
 
       {/* Supabase Authentication Modal */}
-      <LoginModal
-        isOpen={isLoginModalOpen}
-        onClose={() => setIsLoginModalOpen(false)}
-        isRentMode={isRentMode}
-      />
+      {isLoginModalOpen && (
+        <Suspense fallback={null}>
+          <LoginModal
+            isOpen={isLoginModalOpen}
+            onClose={() => setIsLoginModalOpen(false)}
+            isRentMode={isRentMode}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };
@@ -308,6 +333,19 @@ export const AuthenticatedWorkspace: React.FC<{ user: any }> = ({ user }) => {
       try {
         // 1. Switch Dexie instance to user's private database
         switchUserDb(user.id);
+
+        // Fast path for a phone that has opened this account before: show the
+        // saved offline data straight away and let the cloud sync run in the
+        // background instead of making the user wait for a full sync each time.
+        if (getLastSyncedTimestamp() && await checkUserOnboardingStatus(user.id)) {
+          if (disposed) return;
+          setInitialSyncError(null);
+          setNeedsOnboarding(false);
+          setLegacyDataInfo(null);
+          cleanupSync = initSyncService();
+          setIsDbReady(true);
+          return;
+        }
 
         // 2. On a fresh device, restore cloud records before deciding whether
         // this is a new account. Seeding defaults first duplicates cloud data.
@@ -398,6 +436,7 @@ export const AuthenticatedWorkspace: React.FC<{ user: any }> = ({ user }) => {
 
   return (
     <>
+      <Suspense fallback={null}>
       {needsOnboarding && (
         <OnboardingWizard
           userId={user.id}
@@ -415,6 +454,7 @@ export const AuthenticatedWorkspace: React.FC<{ user: any }> = ({ user }) => {
           onMigrated={() => setLegacyDataInfo(null)}
         />
       )}
+      </Suspense>
 
       <AppContent key={user.id} />
     </>
@@ -439,7 +479,11 @@ export const MainAppRouter: React.FC = () => {
   }
 
   if (!isAuthenticated || !user) {
-    return <AuthWelcomeScreen />;
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#071724]" />}>
+        <AuthWelcomeScreen />
+      </Suspense>
+    );
   }
 
   return <AuthenticatedWorkspace key={user.id} user={user} />;
