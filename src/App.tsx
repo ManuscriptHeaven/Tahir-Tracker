@@ -69,6 +69,8 @@ export const AppContent: React.FC = () => {
   const [isAIAssistantOpen, setIsAIAssistantOpen] = useState(false);
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
+  // A form to open straight away after the bottom + button switches tab.
+  const [entryRequest, setEntryRequest] = useState<{ kind: 'new_loan' | 'payment' | 'petrol'; nonce: number } | null>(null);
 
   const { isRecoveryMode, recoveryError } = useAuth();
 
@@ -115,6 +117,12 @@ export const AppContent: React.FC = () => {
   const handleSelectQuickAction = (action: QuickAddAction) => {
     if (action === 'add_expense' || action === 'add_income' || action === 'add_transfer') {
       setQuickTransactionType(action === 'add_income' ? 'income' : action === 'add_transfer' ? 'transfer' : 'expense');
+    } else if (action === 'add_loan' || action === 'loan_payment') {
+      setActiveTab('loans');
+      setEntryRequest({ kind: action === 'add_loan' ? 'new_loan' : 'payment', nonce: Date.now() });
+    } else if (action === 'add_petrol') {
+      setActiveTab('petrol');
+      setEntryRequest({ kind: 'petrol', nonce: Date.now() });
     } else if (action === 'ai_assistant') {
       setIsAIAssistantOpen(true);
     } else if (action === 'manage_persons') {
@@ -219,6 +227,8 @@ export const AppContent: React.FC = () => {
             {activeTab === 'loans' && (
               <LoanTracker
                 onOpenReport={() => openReportWithCategory('loans')}
+                entryRequest={entryRequest && entryRequest.kind !== 'petrol' ? entryRequest : null}
+                onEntryHandled={() => setEntryRequest(null)}
               />
             )}
 
@@ -233,6 +243,8 @@ export const AppContent: React.FC = () => {
               <PetrolTracker
                 selectedMonth={selectedMonth}
                 onOpenReport={() => openReportWithCategory('petrol')}
+                entryRequest={entryRequest?.kind === 'petrol' ? entryRequest : null}
+                onEntryHandled={() => setEntryRequest(null)}
               />
             )}
 

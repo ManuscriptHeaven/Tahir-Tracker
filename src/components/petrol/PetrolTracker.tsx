@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/db';
 import { PetrolRefill } from '../../types';
@@ -30,7 +30,8 @@ import {
   CheckCircle2,
   TrendingUp,
   TrendingDown,
-  Navigation
+  Navigation,
+  ChevronDown
 } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
 import { EmptyState } from '../ui/EmptyState';
@@ -38,7 +39,18 @@ import { EmptyState } from '../ui/EmptyState';
 interface PetrolTrackerProps {
   selectedMonth: string; // YYYY-MM
   onOpenReport?: () => void;
+  /** Set by the bottom + button to open the add form straight away. */
+  entryRequest?: { nonce: number } | null;
+  onEntryHandled?: () => void;
 }
+
+const FULL_TANK_PREF_KEY = 'tahir_tracker_petrol_last_full_tank';
+const readFullTankPref = () => {
+  try { return localStorage.getItem(FULL_TANK_PREF_KEY) === '1'; } catch { return false; }
+};
+const saveFullTankPref = (value: boolean) => {
+  try { localStorage.setItem(FULL_TANK_PREF_KEY, value ? '1' : '0'); } catch { /* storage blocked */ }
+};
 
 /** Used only before the first refill is ever saved. */
 const FALLBACK_PRICE_PER_LITRE = 270;
@@ -78,9 +90,12 @@ const TypeBadge: React.FC<{ refill: ProcessedRefill }> = ({ refill }) => {
 
 export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
   selectedMonth,
-  onOpenReport
+  onOpenReport,
+  entryRequest,
+  onEntryHandled
 }) => {
-  const allRefills = useLiveQuery(() => db.petrol_refills.orderBy('odometerReading').toArray()) || [];
+  const liveRefills = useLiveQuery(() => db.petrol_refills.orderBy('odometerReading').toArray());
+  const allRefills = liveRefills || [];
 
   const allProcessedRefills = useMemo(() => calculatePetrolIntervals(allRefills), [allRefills]);
   const monthlyRefills = useMemo(
@@ -107,6 +122,7 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
   const [isFullTank, setIsFullTank] = useState(false);
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [showMore, setShowMore] = useState(false);
 
   const priceNum = parseFloat(pricePerLitre);
   const computedLitres = entryMode === 'amount' ? litresFromAmount(parseFloat(amountPaid), priceNum) : parseFloat(litres);
@@ -221,6 +237,7 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
     }
 
     await recalculateAllRefills();
+    if (!editingRefill) saveFullTankPref(isFullTank);
     setIsAddModalOpen(false);
     setEditingRefill(null);
   };
@@ -233,11 +250,21 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
     setAmountPaid('');
     setLitres('');
     setPricePerLitre(String(lastPrice));
-    setIsFullTank(false);
+    setIsFullTank(readFullTankPref());
     setNotes('');
     setFormError(null);
+    setShowMore(false);
     setIsAddModalOpen(true);
   };
+
+  // Open the form when asked from the bottom + button (once refills have loaded,
+  // so the last price and meter reading are known).
+  useEffect(() => {
+    if (!entryRequest || liveRefills === undefined) return;
+    openNewRefill();
+    onEntryHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entryRequest?.nonce, liveRefills === undefined]);
 
   const handleOpenEdit = (refill: PetrolRefill) => {
     setEditingRefill(refill);
@@ -250,6 +277,7 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
     setIsFullTank(Boolean(refill.isFullTank));
     setNotes(refill.notes || '');
     setFormError(null);
+    setShowMore(Boolean(refill.notes));
     setIsAddModalOpen(true);
   };
 
@@ -488,32 +516,6 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Price / litre</label>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    step="any"
-                    min="0"
-                    value={pricePerLitre}
-                    onChange={(e) => { setPricePerLitre(e.target.value); setFormError(null); }}
-                    className={`${inputClass} font-bold`}
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Date</label>
-                  <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
-                </div>
-              </div>
-
-              <div className="bg-[#071724] px-3 py-2.5 rounded-xl border border-slate-800 flex items-center justify-between text-sm">
-                <span className="text-slate-400">
-                  {computedLitres > 0 ? `${formatNumber(computedLitres, 2)} L` : '— L'}
-                </span>
-                <span className="font-bold text-[#18E6BE]">{formatCurrency(computedCost)}</span>
-              </div>
-
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-slate-300">Meter reading (km)</label>
@@ -556,8 +558,43 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
                 </div>
               </label>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Price / litre</label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min="0"
+                    value={pricePerLitre}
+                    onChange={(e) => { setPricePerLitre(e.target.value); setFormError(null); }}
+                    className={`${inputClass} font-bold`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Date</label>
+                  <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
+                </div>
+              </div>
+
+              <div className="bg-[#071724] px-3 py-2.5 rounded-xl border border-slate-800 flex items-center justify-between text-sm">
+                <span className="text-slate-400">
+                  {computedLitres > 0 ? `${formatNumber(computedLitres, 2)} L` : '— L'}
+                </span>
+                <span className="font-bold text-[#18E6BE]">{formatCurrency(computedCost)}</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowMore(v => !v)}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#071724] border border-slate-800 text-xs font-semibold text-slate-300"
+              >
+                <span>Add a note</span>
+                <ChevronDown className={`w-4 h-4 transition-transform ${showMore ? 'rotate-180' : ''}`} />
+              </button>
+              {showMore && (
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Note <span className="text-slate-500">(optional)</span></label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Note</label>
                 <input
                   type="text"
                   placeholder="e.g. PSO, highway trip"
@@ -566,6 +603,8 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
                   className={inputClass}
                 />
               </div>
+
+              )}
 
               <div className="flex gap-2 pt-1">
                 <button type="button" onClick={() => setIsAddModalOpen(false)} className="flex-1 py-3 bg-[#102638] text-slate-200 font-semibold rounded-xl text-sm border border-slate-700">

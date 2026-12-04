@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../../db/db';
 import { LoanTransaction, LoanPayment } from '../../types';
@@ -17,6 +17,8 @@ import {
   toWhatsAppNumber,
   buildLoanWhatsAppMessage,
   personKey,
+  allocatePaymentAcrossLoans,
+  getRecentPeople,
   LoanPersonSummary,
   LoanDueStatus
 } from '../../utils/loanCalculations';
@@ -35,13 +37,19 @@ import {
   Pencil,
   MessageCircle,
   ChevronRight,
-  Plus
+  Plus,
+  ChevronDown
 } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
 import { EmptyState } from '../ui/EmptyState';
 
+export type LoanEntryRequest = { kind: 'new_loan' | 'payment'; nonce: number };
+
 interface LoanTrackerProps {
   onOpenReport?: () => void;
+  /** Set by the bottom + button to open a form straight away. */
+  entryRequest?: LoanEntryRequest | null;
+  onEntryHandled?: () => void;
 }
 
 type LoanFilter = 'all' | 'owes_you' | 'you_owe' | 'overdue' | 'settled';
@@ -135,8 +143,9 @@ const openWhatsApp = (group: LoanPersonSummary) => {
   window.open(number ? `https://wa.me/${number}?text=${text}` : `https://wa.me/?text=${text}`, '_blank', 'noopener');
 };
 
-export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
-  const loans = useLiveQuery(() => db.loans.orderBy('date').reverse().toArray()) || [];
+export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport, entryRequest, onEntryHandled }) => {
+  const liveLoans = useLiveQuery(() => db.loans.orderBy('date').reverse().toArray());
+  const loans = liveLoans || [];
   const today = getTodayLocalDateStr();
 
   const [filter, setFilter] = useState<LoanFilter>('all');
@@ -155,6 +164,7 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
   const [dueDate, setDueDate] = useState('');
   const [notes, setNotes] = useState('');
   const [loanFormError, setLoanFormError] = useState<string | null>(null);
+  const [showLoanDetails, setShowLoanDetails] = useState(false);
 
   // Payment form (add or edit)
   const [paymentLoan, setPaymentLoan] = useState<LoanTransaction | null>(null);
@@ -163,10 +173,14 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
   const [paymentDate, setPaymentDate] = useState(today);
   const [paymentNote, setPaymentNote] = useState('');
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  // Quick payment against a person's open loans (oldest first)
+  const [quickPay, setQuickPay] = useState<{ personName: string; type: 'given' | 'taken'; room: number } | null>(null);
+  const [payPickerOpen, setPayPickerOpen] = useState(false);
 
   const people = useMemo(() => buildLoanPersonSummaries(loans, today), [loans, today]);
   const totals = useMemo(() => calculateLoanTotals(loans, today), [loans, today]);
   const existingPeople = useMemo(() => people.map(p => p.personName).sort((a, b) => a.localeCompare(b)), [people]);
+  const recentPeople = useMemo(() => getRecentPeople(loans, 8), [loans]);
 
   const counts = {
     all: people.length,
@@ -205,6 +219,7 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
     setDueDate('');
     setNotes('');
     setLoanFormError(null);
+    setShowLoanDetails(false);
     setLoanFormOpen(true);
   };
 
@@ -219,6 +234,7 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
     setDueDate(loan.dueDate || '');
     setNotes(loan.notes || '');
     setLoanFormError(null);
+    setShowLoanDetails(true);
     setLoanFormOpen(true);
   };
 
@@ -227,7 +243,7 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
     const finalName = (existingPersonSelect === '__new__' ? personNameInput : existingPersonSelect).trim();
     const principal = parseFloat(amount);
     if (!finalName) {
-      setLoanFormError('Enter the person\'s name.');
+      setLoanFormError('Pick a person or type a new name.');
       return;
     }
     const alreadyPaid = editingLoan ? getLoanPaid(editingLoan) : 0;
@@ -310,21 +326,64 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
   const closePayment = () => {
     setPaymentLoan(null);
     setEditingPayment(null);
+    setQuickPay(null);
   };
 
-  const paymentRoom = paymentLoan
+  const openQuickPay = (group: LoanPersonSummary, type: 'given' | 'taken') => {
+    const room = type === 'given' ? group.totalGivenRemaining : group.totalTakenRemaining;
+    if (room <= 0) return;
+    setPaymentLoan(null);
+    setEditingPayment(null);
+    setQuickPay({ personName: group.personName, type, room });
+    setPaymentAmount('');
+    setPaymentDate(today);
+    setPaymentNote('');
+    setPaymentError(null);
+    setPayPickerOpen(false);
+  };
+
+  // Open a form when asked from the bottom + button (once the loans have loaded).
+  useEffect(() => {
+    if (!entryRequest || liveLoans === undefined) return;
+    if (entryRequest.kind === 'new_loan') openNewLoan();
+    else setPayPickerOpen(true);
+    onEntryHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entryRequest?.nonce, liveLoans === undefined]);
+
+  const paymentRoom = quickPay
+    ? quickPay.room
+    : paymentLoan
     ? getLoanBalance(paymentLoan) + (editingPayment ? editingPayment.amount : 0)
     : 0;
 
   const handleSavePayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!paymentLoan) return;
     const pAmt = parseFloat(paymentAmount);
     const error = validateLoanPayment(pAmt, paymentRoom);
     if (error) {
       setPaymentError(error);
       return;
     }
+    if (quickPay) {
+      const fresh = await db.loans.toArray();
+      const parts = allocatePaymentAcrossLoans(fresh, quickPay.personName, quickPay.type, pAmt);
+      const stamp = Date.now();
+      for (const [i, part] of parts.entries()) {
+        const loan = fresh.find(l => l.id === part.loanId)!;
+        const payments = [...(loan.payments || []), {
+          id: `pay_${stamp}_${i}`,
+          amount: part.amount,
+          date: paymentDate || today,
+          note: paymentNote.trim() || undefined,
+          createdAt: new Date().toISOString()
+        }];
+        await db.loans.update(loan.id, { payments, status: getLoanStatusAfterPayments(loan.principalAmount, getLoanPaid({ payments })) });
+      }
+      closePayment();
+      return;
+    }
+    if (!paymentLoan) return;
     const fresh = await db.loans.get(paymentLoan.id);
     if (!fresh) return closePayment();
 
@@ -534,6 +593,22 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
                 </button>
 
                 <div className="flex items-center gap-1.5 px-4 pb-3.5 pt-1 flex-wrap">
+                  {group.totalGivenRemaining > 0 && (
+                    <button
+                      onClick={() => openQuickPay(group, 'given')}
+                      className="px-2.5 py-1.5 rounded-xl bg-[#18E6BE] hover:bg-[#23F2CB] text-slate-950 text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" /> Received
+                    </button>
+                  )}
+                  {group.totalTakenRemaining > 0 && (
+                    <button
+                      onClick={() => openQuickPay(group, 'taken')}
+                      className="px-2.5 py-1.5 rounded-xl bg-rose-400 hover:bg-rose-300 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" /> Paid
+                    </button>
+                  )}
                   <button
                     onClick={() => openNewLoan(group.personName, 'given')}
                     className="px-2.5 py-1.5 rounded-xl bg-teal-950/50 hover:bg-teal-900/60 text-teal-300 text-[11px] font-bold border border-teal-500/30"
@@ -552,7 +627,7 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
                       className="ml-auto px-2.5 py-1.5 rounded-xl bg-[#102638] hover:bg-[#16344d] text-emerald-300 text-[11px] font-bold border border-emerald-500/30 inline-flex items-center gap-1"
                       title={owesYou ? 'Send a WhatsApp reminder' : 'Send the balance on WhatsApp'}
                     >
-                      <MessageCircle className="w-3.5 h-3.5" /> {owesYou ? 'Remind' : 'WhatsApp'}
+                      <MessageCircle className="w-3.5 h-3.5" /> {owesYou ? 'Remind' : ''}
                     </button>
                   )}
                 </div>
@@ -726,34 +801,6 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Person</label>
-              {!editingLoan && existingPeople.length > 0 && (
-                <select
-                  value={existingPersonSelect}
-                  onChange={(e) => {
-                    setExistingPersonSelect(e.target.value);
-                    const known = people.find(p => p.key === personKey(e.target.value));
-                    setPersonPhone(known?.personPhone || '');
-                  }}
-                  className={`${inputClass} mb-2`}
-                >
-                  <option value="__new__">+ New person</option>
-                  {existingPeople.map(name => <option key={name} value={name}>{name}</option>)}
-                </select>
-              )}
-              {(editingLoan || existingPersonSelect === '__new__') && (
-                <input
-                  type="text"
-                  value={personNameInput}
-                  onChange={(e) => setPersonNameInput(e.target.value)}
-                  placeholder="e.g. Saleem bhai"
-                  className={inputClass}
-                  autoFocus={!editingLoan}
-                />
-              )}
-            </div>
-
-            <div>
               <label className="block text-xs font-medium text-slate-300 mb-1">Amount (PKR)</label>
               <input
                 type="number"
@@ -761,58 +808,148 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
                 min="1"
                 step="any"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => { setAmount(e.target.value); setLoanFormError(null); }}
                 placeholder="e.g. 50000"
-                className={`${inputClass} text-lg font-bold`}
+                className={`${inputClass} text-xl font-bold`}
+                autoFocus={!editingLoan}
                 required
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Date</label>
-                <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Return by <span className="text-slate-500">(optional)</span></label>
-                <input type="date" value={dueDate} min={date} onChange={(e) => setDueDate(e.target.value)} className={inputClass} />
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-1.5 -mt-2">
-              {([['1w', '1 week'], ['2w', '2 weeks'], ['1m', '1 month'], ['3m', '3 months'], ['none', 'No date']] as const).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setDueFromLoanDate(key)}
-                  className="px-2.5 py-1 rounded-lg bg-[#102638] text-slate-300 text-[11px] font-semibold border border-slate-700 hover:border-cyan-500/40"
-                >
-                  {label}
-                </button>
-              ))}
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">Person</label>
+              {editingLoan ? (
+                <input
+                  type="text"
+                  value={personNameInput}
+                  onChange={(e) => setPersonNameInput(e.target.value)}
+                  className={inputClass}
+                />
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Array.from(new Set([
+                      ...(existingPersonSelect !== '__new__' ? [existingPersonSelect] : []),
+                      ...recentPeople
+                    ])).map(name => {
+                      const selected = existingPersonSelect !== '__new__' && personKey(existingPersonSelect) === personKey(name);
+                      return (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => {
+                            setExistingPersonSelect(name);
+                            const known = people.find(p => p.key === personKey(name));
+                            setPersonPhone(known?.personPhone || '');
+                            setLoanFormError(null);
+                          }}
+                          className={`px-3 py-2 rounded-xl text-sm font-semibold border transition-colors ${
+                            selected ? 'bg-[#18E6BE] text-slate-950 border-[#18E6BE]' : 'bg-[#071724] text-slate-200 border-slate-700'
+                          }`}
+                        >
+                          {name}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => { setExistingPersonSelect('__new__'); setPersonPhone(''); }}
+                      className={`px-3 py-2 rounded-xl text-sm font-semibold border ${
+                        existingPersonSelect === '__new__' ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400' : 'bg-[#071724] text-cyan-300 border-dashed border-cyan-500/50'
+                      }`}
+                    >
+                      + New person
+                    </button>
+                  </div>
+                  {existingPersonSelect === '__new__' && (
+                    <input
+                      type="text"
+                      value={personNameInput}
+                      onChange={(e) => { setPersonNameInput(e.target.value); setLoanFormError(null); }}
+                      placeholder="Name, e.g. Saleem bhai"
+                      className={`${inputClass} mt-2`}
+                    />
+                  )}
+                  {existingPeople.length > recentPeople.length && (
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        if (!e.target.value) return;
+                        setExistingPersonSelect(e.target.value);
+                        const known = people.find(p => p.key === personKey(e.target.value));
+                        setPersonPhone(known?.personPhone || '');
+                      }}
+                      className={`${inputClass} mt-2 text-xs`}
+                    >
+                      <option value="">Someone else…</option>
+                      {existingPeople.map(name => <option key={name} value={name}>{name}</option>)}
+                    </select>
+                  )}
+                </>
+              )}
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Phone <span className="text-slate-500">(for WhatsApp reminders)</span></label>
-              <input
-                type="tel"
-                inputMode="tel"
-                value={personPhone}
-                onChange={(e) => setPersonPhone(e.target.value)}
-                placeholder="e.g. 0300-1234567"
-                className={inputClass}
-              />
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowLoanDetails(v => !v)}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#071724] border border-slate-800 text-xs font-semibold text-slate-300"
+            >
+              <span>
+                More details
+                <span className="text-slate-500 font-normal">
+                  {' '}· {date === today ? 'today' : formatDate(date, 'short')}{dueDate ? `, return by ${formatDate(dueDate, 'short')}` : ''}{notes ? ', note' : ''}
+                </span>
+              </span>
+              <ChevronDown className={`w-4 h-4 transition-transform ${showLoanDetails ? 'rotate-180' : ''}`} />
+            </button>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Note <span className="text-slate-500">(optional)</span></label>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="e.g. for shop rent, cash"
-                className={inputClass}
-              />
-            </div>
+            {showLoanDetails && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">Date</label>
+                    <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">Return by</label>
+                    <input type="date" value={dueDate} min={date} onChange={(e) => setDueDate(e.target.value)} className={inputClass} />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 -mt-2">
+                  {([['1w', '1 week'], ['2w', '2 weeks'], ['1m', '1 month'], ['3m', '3 months'], ['none', 'No date']] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setDueFromLoanDate(key)}
+                      className="px-2.5 py-1 rounded-lg bg-[#102638] text-slate-300 text-[11px] font-semibold border border-slate-700 hover:border-cyan-500/40"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Phone <span className="text-slate-500">(for WhatsApp reminders)</span></label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={personPhone}
+                    onChange={(e) => setPersonPhone(e.target.value)}
+                    placeholder="e.g. 0300-1234567"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Note</label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g. for shop rent, cash"
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+            )}
 
             {editingLoan && getLoanPaid(editingLoan) > 0 && (
               <p className="text-[11px] text-slate-400">{formatCurrency(getLoanPaid(editingLoan))} has already been paid on this loan.</p>
@@ -832,18 +969,27 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
       )}
 
       {/* Add / edit payment */}
-      {paymentLoan && (
+      {(paymentLoan || quickPay) && (
         <Sheet
           onClose={closePayment}
           title={
-            <div>
-              <h3 className="font-bold text-slate-100 text-lg">
-                {editingPayment ? 'Edit payment' : TYPE_TEXT[paymentLoan.type].payVerb}
-              </h3>
-              <p className="text-xs text-slate-400">
-                {paymentLoan.personName} · {formatCurrency(getLoanBalance(paymentLoan))} left of {formatCurrency(paymentLoan.principalAmount)}
-              </p>
-            </div>
+            quickPay ? (
+              <div>
+                <h3 className="font-bold text-slate-100 text-lg">{TYPE_TEXT[quickPay.type].payVerb}</h3>
+                <p className="text-xs text-slate-400">
+                  {quickPay.personName} · {formatCurrency(quickPay.room)} {quickPay.type === 'given' ? 'they still owe you' : 'you still owe'}
+                </p>
+              </div>
+            ) : paymentLoan && (
+              <div>
+                <h3 className="font-bold text-slate-100 text-lg">
+                  {editingPayment ? 'Edit payment' : TYPE_TEXT[paymentLoan.type].payVerb}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  {paymentLoan.personName} · {formatCurrency(getLoanBalance(paymentLoan))} left of {formatCurrency(paymentLoan.principalAmount)}
+                </p>
+              </div>
+            )
           }
         >
           <form onSubmit={handleSavePayment} className="space-y-4">
@@ -901,6 +1047,38 @@ export const LoanTracker: React.FC<LoanTrackerProps> = ({ onOpenReport }) => {
               </button>
             </div>
           </form>
+        </Sheet>
+      )}
+
+      {/* Pick who paid (from the bottom + button) */}
+      {payPickerOpen && (
+        <Sheet onClose={() => setPayPickerOpen(false)} title={<h3 className="font-bold text-slate-100 text-lg">Who paid?</h3>}>
+          {people.every(g => g.totalGivenRemaining <= 0 && g.totalTakenRemaining <= 0) ? (
+            <p className="text-sm text-slate-400 py-4 text-center">No open loans. Everything is settled.</p>
+          ) : (
+            <div className="space-y-2">
+              {people.flatMap(g => [
+                g.totalGivenRemaining > 0 && (
+                  <button key={`${g.key}_given`} onClick={() => openQuickPay(g, 'given')} className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-[#071724] border border-teal-500/30 text-left">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-100 truncate">{g.personName}</div>
+                      <div className="text-[11px] text-teal-300">gave money back to you</div>
+                    </div>
+                    <span className="text-sm font-bold text-teal-300 whitespace-nowrap">{formatCurrency(g.totalGivenRemaining)}</span>
+                  </button>
+                ),
+                g.totalTakenRemaining > 0 && (
+                  <button key={`${g.key}_taken`} onClick={() => openQuickPay(g, 'taken')} className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-[#071724] border border-rose-500/30 text-left">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-100 truncate">{g.personName}</div>
+                      <div className="text-[11px] text-rose-300">you paid them back</div>
+                    </div>
+                    <span className="text-sm font-bold text-rose-300 whitespace-nowrap">{formatCurrency(g.totalTakenRemaining)}</span>
+                  </button>
+                )
+              ].filter(Boolean))}
+            </div>
+          )}
         </Sheet>
       )}
     </div>

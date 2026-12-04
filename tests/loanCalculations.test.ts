@@ -133,3 +133,29 @@ describe('petrol helpers', () => {
     assert.equal(percentChange(50, 0), null);
   });
 });
+
+describe('quick entry helpers', () => {
+  it('spreads a payment over open loans, oldest first', async () => {
+    const { allocatePaymentAcrossLoans } = await import('../src/utils/loanCalculations.ts');
+    const loans = [
+      loan({ id: 'new', date: '2026-11-20', principalAmount: 10000 }),
+      loan({ id: 'old', date: '2026-10-01', principalAmount: 5000, payments: [{ id: 'p', amount: 2000, date: '2026-10-05', createdAt: '' }] }),
+      loan({ id: 'other', personName: 'Ali', date: '2026-09-01' }),
+      loan({ id: 'taken', type: 'taken', date: '2026-09-01' })
+    ];
+    assert.deepEqual(allocatePaymentAcrossLoans(loans, 'saleem', 'given', 7000), [
+      { loanId: 'old', amount: 3000 },
+      { loanId: 'new', amount: 4000 }
+    ]);
+  });
+
+  it('lists recent people first', async () => {
+    const { getRecentPeople } = await import('../src/utils/loanCalculations.ts');
+    const loans = [
+      loan({ id: '1', personName: 'Ali', date: '2026-10-01', createdAt: '2026-10-01' }),
+      loan({ id: '2', personName: 'Saleem', date: '2026-11-01', createdAt: '2026-11-01' }),
+      loan({ id: '3', personName: 'ali', date: '2026-09-01', createdAt: '2026-09-01', payments: [{ id: 'p', amount: 1, date: '2026-11-15', createdAt: '' }] })
+    ];
+    assert.deepEqual(getRecentPeople(loans), ['ali', 'Saleem']);
+  });
+});

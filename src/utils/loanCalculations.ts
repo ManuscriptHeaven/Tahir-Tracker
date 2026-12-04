@@ -277,3 +277,48 @@ export function buildLoanWhatsAppMessage(group: LoanPersonSummary): string {
   }
   return lines.join('\n');
 }
+
+export interface PaymentAllocation {
+  loanId: string;
+  amount: number;
+}
+
+/**
+ * Splits one payment from a person across their open loans of one direction,
+ * oldest loan first, so "Saleem gave back 15,000" settles loans in order.
+ */
+export function allocatePaymentAcrossLoans(
+  loans: LoanTransaction[],
+  personName: string,
+  type: 'given' | 'taken',
+  amount: number
+): PaymentAllocation[] {
+  const key = personKey(personName);
+  const open = loans
+    .filter(l => personKey(l.personName) === key && l.type === type && getLoanBalance(l) > 0)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt || '').localeCompare(b.createdAt || ''));
+  const result: PaymentAllocation[] = [];
+  let left = amount;
+  for (const loan of open) {
+    if (left <= 0.001) break;
+    const take = Math.min(getLoanBalance(loan), left);
+    result.push({ loanId: loan.id, amount: Math.round(take * 100) / 100 });
+    left = subtractMoney(left, take);
+  }
+  return result;
+}
+
+/** People ordered by most recent activity, for one-tap picking in the add form. */
+export function getRecentPeople(loans: LoanTransaction[], limit = 8): string[] {
+  const latest = new Map<string, { name: string; when: string }>();
+  for (const loan of loans) {
+    const key = personKey(loan.personName);
+    const when = [loan.date, loan.createdAt || '', ...(loan.payments || []).map(p => p.date)].sort().pop() || loan.date;
+    const prev = latest.get(key);
+    if (!prev || when > prev.when) latest.set(key, { name: loan.personName.trim(), when });
+  }
+  return Array.from(latest.values())
+    .sort((a, b) => b.when.localeCompare(a.when))
+    .slice(0, limit)
+    .map(p => p.name);
+}
