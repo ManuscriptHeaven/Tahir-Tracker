@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
 import { MetricCard } from '../ui/MetricCard';
-import { MilkDayRow, MilkPersonEntry, getMilkDayState, statusForKg } from './MilkEntryUi';
+import { MilkDayRow, MilkPersonEntry, getMilkDayState, saveMilkKg } from './MilkEntryUi';
 
 interface MilkTrackerProps {
   selectedMonth: string; // YYYY-MM
@@ -110,20 +110,8 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
     setSelectedDayForEdit(day);
   };
 
-  // Save a typed / stepped amount: 0 = missed, quota = supplied, other = custom
-  const handleSetKg = async (dateStr: string, consumer: MilkConsumer, kg: number) => {
-    if (!isMilkDayActive(consumer, dateStr)) return;
-    const safeKg = Math.max(0, Number(kg) || 0);
-    await db.milk_logs.put({
-      id: `${dateStr}_${consumer.id}`,
-      date: dateStr,
-      consumerId: consumer.id,
-      consumerName: consumer.name,
-      status: statusForKg(consumer, safeKg),
-      actualKg: safeKg,
-      ratePerKg: Number(ratePerKg)
-    });
-  };
+  const handleSetKg = (dateStr: string, consumer: MilkConsumer, kg: number) =>
+    saveMilkKg(dateStr, consumer, kg, ratePerKg);
 
   // Mark all consumers as supplied for the open day
   const handleMarkDayAllSupplied = async (dateStr: string) => {
@@ -671,6 +659,7 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
               dayLabel={String(day.day)}
               weekday={day.dayOfWeek.slice(0, 3)}
               isToday={day.dateStr === todayStr}
+              isFuture={day.dateStr > todayStr}
               ratePerKg={ratePerKg}
               onOpen={() => handleOpenDayModal(day)}
               people={consumers.map(c => ({
@@ -707,6 +696,7 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
               {monthDays.map(day => {
                 let dayTotalKg = 0;
                 const isToday = day.dateStr === todayStr;
+                const isFuture = day.dateStr > todayStr;
 
                 return (
                   <tr 
@@ -716,7 +706,7 @@ export const MilkTracker: React.FC<MilkTrackerProps> = ({
                       isToday 
                         ? 'bg-[#102638]/70 hover:bg-[#102638]' 
                         : 'hover:bg-[#102638]/40'
-                    }`}
+                    } ${isFuture ? 'opacity-40 grayscale' : ''}`}
                   >
                     <td className="py-3 px-3 sm:px-4 whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
