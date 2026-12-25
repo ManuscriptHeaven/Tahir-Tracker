@@ -16,7 +16,7 @@ import { labelStackedTableCells } from '../../utils/responsiveTables';
 import { addMoney, subtractMoney } from '../../utils/money';
 import { calculateChronologicalRentArrears } from '../../utils/rentCalculations';
 import { filterPortionsByProperty, getRentPropertyName, resolvePortionPropertyId } from '../../utils/rentProperties';
-import { calculatePetrolIntervals, calculateMonthlyPetrolStats } from '../../utils/petrolCalculations';
+import { calculatePetrolIntervals, calculateMonthlyPetrolStats, summarizeRefillRuns } from '../../utils/petrolCalculations';
 import { 
   Printer, 
   Download, 
@@ -117,7 +117,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const monthlyPetrolRefills = allProcessedPetrol.filter(r => r.date.startsWith(selectedMonth));
   const monthlyPetrolStats = calculateMonthlyPetrolStats(petrolRefills, selectedMonth);
   const totalPetrolCost = monthlyPetrolStats.monthlyCost;
-  const totalPetrolKm = monthlyPetrolStats.loggedTravelKm;
+  const monthlyPetrolRuns = summarizeRefillRuns(monthlyPetrolRefills);
+  const totalPetrolKm = monthlyPetrolRuns.totalKm;
   const totalPetrolLitres = monthlyPetrolStats.monthlyLitres;
   const averageMileage = monthlyPetrolStats.avgMileage;
 
@@ -616,107 +617,64 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {/* 3. PETROL REPORT */}
         {activeCategory === 'petrol' && (
           <div className="space-y-3 mt-2">
-            {/* Top Stat Boxes */}
-            <div className="grid grid-cols-5 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+            <div className="grid grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
               <div>
-                <div className="text-[9px] font-bold uppercase text-slate-500">Logged Travel</div>
-                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">{formatNumber(monthlyPetrolStats.loggedTravelKm, 0)} km</div>
-                <div className="text-[8.5px] text-slate-400 font-normal">odometer log</div>
+                <div className="text-[9px] font-bold uppercase text-emerald-700">Distance</div>
+                <div className="text-sm sm:text-base font-black text-emerald-700 mt-0.5">{formatNumber(totalPetrolKm, 0)} km</div>
+                <div className="text-[8.5px] text-slate-500 font-normal">on this month's petrol</div>
               </div>
               <div>
-                <div className="text-[9px] font-bold uppercase text-slate-500">Petrol Purchased</div>
-                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">{formatNumber(monthlyPetrolStats.monthlyLitres, 1)} L</div>
-                <div className="text-[8.5px] text-slate-400 font-normal">total bought</div>
+                <div className="text-[9px] font-bold uppercase text-slate-500">Avg per refill</div>
+                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">
+                  {monthlyPetrolRuns.completedCount > 0 ? `${formatNumber(monthlyPetrolRuns.avgKmPerRefill, 0)} km` : '—'}
+                </div>
+                <div className="text-[8.5px] text-slate-500 font-normal">{monthlyPetrolRuns.completedCount} finished</div>
               </div>
               <div>
-                <div className="text-[9px] font-bold uppercase text-slate-500">Petrol Cost</div>
-                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">{formatCurrency(monthlyPetrolStats.monthlyCost)}</div>
-                <div className="text-[8.5px] text-slate-400 font-normal">monthly spend</div>
+                <div className="text-[9px] font-bold uppercase text-slate-500">Avg mileage</div>
+                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">
+                  {monthlyPetrolRuns.kmPerLitre > 0 ? `~${formatNumber(monthlyPetrolRuns.kmPerLitre, 1)} km/L` : '—'}
+                </div>
+                <div className="text-[8.5px] text-slate-500 font-normal">estimate</div>
               </div>
               <div>
-                <div className="text-[9px] font-bold uppercase text-slate-700">Avg Refill Rate</div>
-                <div className="text-sm sm:text-base font-black text-slate-800 mt-0.5">
-                  {monthlyPetrolStats.avgRefillCostPerKm > 0 ? `${formatNumber(monthlyPetrolStats.avgRefillCostPerKm, 2)} PKR` : '—'}
-                </div>
-                <div className="text-[8.5px] text-slate-400 font-normal">
-                  {monthlyPetrolStats.completedRefillsCount > 0 ? `${monthlyPetrolStats.completedRefillsCount} completed legs` : 'in progress'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] font-bold uppercase text-emerald-700">Verified Mileage</div>
-                <div className="text-sm sm:text-base font-black text-emerald-700 mt-0.5">
-                  {monthlyPetrolStats.avgMileage > 0 ? (
-                    `${formatNumber(monthlyPetrolStats.avgMileage, 1)} km/L`
-                  ) : (
-                    '—'
-                  )}
-                </div>
-                <div className="text-[8.5px] text-slate-400 font-normal">
-                  {monthlyPetrolStats.completedIntervalsCount > 0 ? `${monthlyPetrolStats.completedIntervalsCount} full-tank` : 'no full-tank interval'}
-                </div>
+                <div className="text-[9px] font-bold uppercase text-slate-500">Petrol cost</div>
+                <div className="text-sm sm:text-base font-black text-slate-900 mt-0.5">{formatCurrency(totalPetrolCost)}</div>
+                <div className="text-[8.5px] text-slate-500 font-normal">{formatNumber(totalPetrolLitres, 1)} L bought</div>
               </div>
             </div>
 
-            {/* Refill Log Details */}
             <div>
               <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Fuel Refill Logs & Economy — {formattedMonthName}
+                Petrol Refills — {formattedMonthName}
               </h3>
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <table className="w-full table-fixed text-left border-collapse text-[10.5px] sm:text-xs">
                   <thead>
                     <tr className="bg-slate-100 border-b border-slate-300 text-[9px] sm:text-[10px] font-black text-slate-600 uppercase">
-                      <th className="py-1.5 px-2 w-[11%]">Date</th>
-                      <th className="py-1.5 px-2 w-[13%]">Odometer</th>
-                      <th className="py-1.5 px-2 w-[10%]">Fuel</th>
-                      <th className="py-1.5 px-2 w-[9%]">Rate</th>
-                      <th className="py-1.5 px-2 text-right w-[12%]">Cost</th>
-                      <th className="py-1.5 px-2 text-center w-[11%]">Type</th>
-                      <th className="py-1.5 px-2 text-right w-[12%]">Distance After</th>
-                      <th className="py-1.5 px-2 text-right w-[11%]">Refill Cost/KM</th>
-                      <th className="py-1.5 px-2 text-right w-[11%]">Verified KM/L</th>
+                      <th className="py-1.5 px-2 w-[18%]">Date</th>
+                      <th className="py-1.5 px-2 text-right w-[20%]">Meter</th>
+                      <th className="py-1.5 px-2 text-right w-[16%]">Fuel</th>
+                      <th className="py-1.5 px-2 text-right w-[22%]">Cost</th>
+                      <th className="py-1.5 px-2 text-right w-[24%]">Ran</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {monthlyPetrolRefills.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-4 text-center text-slate-400">No refill logs in this month.</td>
+                        <td colSpan={5} className="py-4 text-center text-slate-500">No refills in this month.</td>
                       </tr>
                     ) : (
                       monthlyPetrolRefills.map(r => (
                         <tr key={r.id}>
-                          <td className="py-1 px-2 font-semibold truncate">{formatDate(r.date, 'short')}</td>
-                          <td className="py-1 px-2 font-mono truncate">{r.odometerReading} km</td>
-                          <td className="py-1 px-2 truncate">{r.litres} L</td>
-                          <td className="py-1 px-2 truncate">{r.pricePerLitre}</td>
-                          <td className="py-1 px-2 text-right font-bold truncate">{formatCurrency(r.totalCost)}</td>
-                          <td className="py-1 px-2 text-center truncate">
-                            <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold uppercase ${
-                              r.calculationType === 'completed'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : r.calculationType === 'baseline'
-                                ? 'bg-sky-100 text-sky-800'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}>
-                              {r.calculationType === 'completed' ? 'Full Tank' : r.calculationType === 'baseline' ? 'Baseline' : 'Partial'}
-                            </span>
-                          </td>
-                          <td className="py-1 px-2 text-right font-semibold truncate">
-                            {r.isRefillSegmentComplete ? (
-                              r.displayDistanceUntilNext
-                            ) : (
-                              <span className="text-amber-700 font-bold">In Progress</span>
-                            )}
-                          </td>
-                          <td className="py-1 px-2 text-right font-bold text-slate-800 truncate">
-                            {r.refillCostPerKm !== null ? `${formatNumber(r.refillCostPerKm, 2)}` : '—'}
-                          </td>
-                          <td className="py-1 px-2 text-right font-bold text-emerald-700 truncate">
-                            {r.calculationType === 'completed' && r.mileageKmpl > 0 ? (
-                              `${formatNumber(r.mileageKmpl, 1)}`
-                            ) : (
-                              '—'
-                            )}
+                          <td className="py-1.5 px-2 font-semibold truncate">{formatDate(r.date, 'short')}</td>
+                          <td className="py-1.5 px-2 text-right truncate">{formatNumber(r.odometerReading, 0)}</td>
+                          <td className="py-1.5 px-2 text-right truncate">{formatNumber(r.litres, 1)} L</td>
+                          <td className="py-1.5 px-2 text-right truncate">{formatCurrency(r.totalCost)}</td>
+                          <td className="py-1.5 px-2 text-right font-bold truncate">
+                            {r.distanceUntilNextRefill !== null
+                              ? <span className="text-emerald-700">{formatNumber(r.distanceUntilNextRefill, 0)} km</span>
+                              : <span className="text-amber-700">Running</span>}
                           </td>
                         </tr>
                       ))
@@ -724,16 +682,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </tbody>
                   <tfoot className="bg-slate-100 font-black border-t-2 border-slate-400 text-[10.5px] sm:text-xs">
                     <tr>
-                      <td colSpan={4} className="py-1.5 px-2">Total Fuel Statement</td>
-                      <td className="py-1.5 px-2 text-right text-emerald-800 truncate">{formatCurrency(monthlyPetrolStats.monthlyCost)}</td>
-                      <td></td>
-                      <td className="py-1.5 px-2 text-right truncate">{formatNumber(monthlyPetrolStats.loggedTravelKm, 0)} km</td>
-                      <td className="py-1.5 px-2 text-right text-slate-800 truncate">
-                        {monthlyPetrolStats.avgRefillCostPerKm > 0 ? `${formatNumber(monthlyPetrolStats.avgRefillCostPerKm, 2)}` : '—'}
-                      </td>
-                      <td className="py-1.5 px-2 text-right text-emerald-800 truncate">
-                        {monthlyPetrolStats.avgMileage > 0 ? `${formatNumber(monthlyPetrolStats.avgMileage, 1)} km/L` : '—'}
-                      </td>
+                      <td colSpan={2} className="py-1.5 px-2">Total</td>
+                      <td className="py-1.5 px-2 text-right truncate">{formatNumber(totalPetrolLitres, 1)} L</td>
+                      <td className="py-1.5 px-2 text-right truncate">{formatCurrency(totalPetrolCost)}</td>
+                      <td className="py-1.5 px-2 text-right text-emerald-800 truncate">{formatNumber(totalPetrolKm, 0)} km</td>
                     </tr>
                   </tfoot>
                 </table>

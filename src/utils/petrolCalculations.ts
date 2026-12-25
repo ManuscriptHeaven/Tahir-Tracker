@@ -428,3 +428,35 @@ export function percentChange(current: number, previous: number): number | null 
   if (!previous || previous <= 0) return null;
   return Math.round(((current - previous) / previous) * 100);
 }
+
+export interface RefillRunSummary {
+  /** The most recent refill whose km are known, i.e. the next refill has been logged. */
+  lastRun: ProcessedRefill | null;
+  /** The refill the bike is running on now. */
+  current: ProcessedRefill | null;
+  completedCount: number;
+  totalKm: number;
+  /** Mean km a refill lasted. */
+  avgKmPerRefill: number;
+  /**
+   * Total km / total litres over completed refills. It needs no full tank: what is left
+   * in the tank at each end evens out over several refills, so treat it as an estimate.
+   */
+  kmPerLitre: number;
+}
+
+/** "How far did my petrol take me?" for refills already run through calculatePetrolIntervals. */
+export function summarizeRefillRuns(processed: ProcessedRefill[]): RefillRunSummary {
+  const completed = processed.filter(r => (r.distanceUntilNextRefill ?? 0) > 0);
+  const totalKm = completed.reduce((sum, r) => sum + r.distanceUntilNextRefill!, 0);
+  const totalLitres = completed.reduce((sum, r) => sum + (r.litres || 0), 0);
+  const last = processed.length > 0 ? processed[processed.length - 1] : null;
+  return {
+    lastRun: completed.length > 0 ? completed[completed.length - 1] : null,
+    current: last && !last.isRefillSegmentComplete ? last : null,
+    completedCount: completed.length,
+    totalKm,
+    avgKmPerRefill: completed.length > 0 ? Math.round(totalKm / completed.length) : 0,
+    kmPerLitre: totalLitres > 0 ? Math.round((totalKm / totalLitres) * 10) / 10 : 0
+  };
+}
