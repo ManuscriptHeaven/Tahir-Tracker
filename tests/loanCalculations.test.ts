@@ -9,7 +9,8 @@ import {
   validateLoanPrincipal,
   getLoanStatusAfterPayments,
   toWhatsAppNumber,
-  buildLoanWhatsAppMessage
+  buildLoanWhatsAppMessage,
+  buildPersonLedger
 } from '../src/utils/loanCalculations.ts';
 import { litresFromAmount, getLatestPricePerLitre, percentChange } from '../src/utils/petrolCalculations.ts';
 import type { LoanTransaction, PetrolRefill } from '../src/types/index.ts';
@@ -158,4 +159,36 @@ describe('quick entry helpers', () => {
     ];
     assert.deepEqual(getRecentPeople(loans), ['ali', 'Saleem']);
   });
+});
+
+describe('person khata', () => {
+  const pay = (id: string, amount: number, date: string) => ({ id, amount, date, createdAt: `${date}T10:00:00Z` });
+
+  it('merges loans and payments newest first with a running balance', () => {
+    const rows = buildPersonLedger([
+      loan({ id: 'g', principalAmount: 50000, date: '2026-09-10', createdAt: '2026-09-10T09:00:00Z', payments: [pay('p1', 20000, '2026-10-15')] }),
+      loan({ id: 't', type: 'taken', principalAmount: 40000, date: '2026-10-20', createdAt: '2026-10-20T09:00:00Z', payments: [pay('p2', 5000, '2026-11-01')] })
+    ]);
+    assert.deepEqual(rows.map(r => [r.date, r.kind, r.direction, r.balance]), [
+      ['2026-11-01', 'payment', 'out', -5000],
+      ['2026-10-20', 'loan', 'in', -10000],
+      ['2026-10-15', 'payment', 'in', 30000],
+      ['2026-09-10', 'loan', 'out', 50000]
+    ]);
+  });
+
+  it('puts a loan before its same-day payment and ends on the net balance', () => {
+    const loans = [loan({ id: 'a', date: TODAY, createdAt: `${TODAY}T09:00:00Z`, payments: [pay('p', 4000, TODAY)] })];
+    const rows = buildPersonLedger(loans);
+    assert.deepEqual(rows.map(r => r.kind), ['payment', 'loan']);
+    assert.equal(rows[0].balance, buildLoanPersonSummaries(loans, TODAY)[0].netBalance);
+  });
+});
+
+it('sorts people without a return date by the bigger amount first', () => {
+  const people = buildLoanPersonSummaries([
+    loan({ id: 'a', personName: 'Bilal', principalAmount: 2500, date: '2026-11-20' }),
+    loan({ id: 'b', personName: 'Tayyab', principalAmount: 8000 })
+  ], TODAY);
+  assert.deepEqual(people.map(p => p.personName), ['Tayyab', 'Bilal']);
 });
