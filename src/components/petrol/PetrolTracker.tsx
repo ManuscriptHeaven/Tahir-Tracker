@@ -8,31 +8,15 @@ import {
   formatNumber,
   getMonthYearFormatted
 } from '../../utils/formatters';
-import { getTodayLocalDateStr, addMonthsLocalDate } from '../../utils/dateTime';
-import { multiplyMoney, normalizeMoney } from '../../utils/money';
+import { getTodayLocalDateStr } from '../../utils/dateTime';
+import { normalizeMoney } from '../../utils/money';
 import {
   calculatePetrolIntervals,
-  calculateMonthlyPetrolStats,
-  validateRefillInput,
+  summarizeRefillRuns,
   litresFromAmount,
-  getLatestPricePerLitre,
-  percentChange,
-  ProcessedRefill
+  getLatestPricePerLitre
 } from '../../utils/petrolCalculations';
-import {
-  Fuel,
-  FileText,
-  Gauge,
-  Trash2,
-  Pencil,
-  X,
-  AlertCircle,
-  CheckCircle2,
-  TrendingUp,
-  TrendingDown,
-  Navigation,
-  ChevronDown
-} from 'lucide-react';
+import { Fuel, FileText, Gauge, Trash2, X, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
 import { EmptyState } from '../ui/EmptyState';
 
@@ -44,49 +28,17 @@ interface PetrolTrackerProps {
   onEntryHandled?: () => void;
 }
 
-const FULL_TANK_PREF_KEY = 'tahir_tracker_petrol_last_full_tank';
-const readFullTankPref = () => {
-  try { return localStorage.getItem(FULL_TANK_PREF_KEY) === '1'; } catch { return false; }
-};
-const saveFullTankPref = (value: boolean) => {
-  try { localStorage.setItem(FULL_TANK_PREF_KEY, value ? '1' : '0'); } catch { /* storage blocked */ }
-};
-
 /** Used only before the first refill is ever saved. */
 const FALLBACK_PRICE_PER_LITRE = 270;
 
 const inputClass = 'w-full px-3 py-2.5 bg-[#071724] border border-slate-700 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-400';
 
-const ChangeBadge: React.FC<{ change: number | null; lowerIsGood?: boolean }> = ({ change, lowerIsGood = true }) => {
-  if (change === null || change === 0) return null;
-  const up = change > 0;
-  const good = lowerIsGood ? !up : up;
-  const Icon = up ? TrendingUp : TrendingDown;
-  return (
-    <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${good ? 'text-teal-300' : 'text-rose-300'}`}>
-      <Icon className="w-3 h-3" />{up ? '+' : ''}{change}%
-    </span>
-  );
-};
+/** Stable empty value, so memos do not rerun while refills load. */
+const EMPTY_REFILLS: PetrolRefill[] = [];
 
-const StatTile: React.FC<{ label: string; value: string; sub?: React.ReactNode; accent?: string }> = ({ label, value, sub, accent = 'text-slate-50' }) => (
-  <div className="bg-[#0B1D2C] rounded-2xl p-3.5 border border-slate-700/50">
-    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</div>
-    <div className={`text-lg sm:text-xl font-extrabold mt-0.5 ${accent}`}>{value}</div>
-    {sub && <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">{sub}</div>}
-  </div>
-);
-
-const TypeBadge: React.FC<{ refill: ProcessedRefill }> = ({ refill }) => {
-  if (refill.calculationType === 'partial') {
-    return <span className="px-2 py-0.5 rounded-md bg-[#102638] text-slate-300 border border-slate-700 text-[10px] font-semibold">Partial</span>;
-  }
-  return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-300 border border-teal-500/40 text-[10px] font-bold">
-      <CheckCircle2 className="w-3 h-3" /> Full tank
-    </span>
-  );
-};
+/** Short date, with the year only when it is not this year. */
+const refillDate = (dateStr: string) =>
+  formatDate(dateStr, dateStr.slice(0, 4) === getTodayLocalDateStr().slice(0, 4) ? 'short' : 'medium');
 
 export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
   selectedMonth,
@@ -95,16 +47,16 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
   onEntryHandled
 }) => {
   const liveRefills = useLiveQuery(() => db.petrol_refills.orderBy('odometerReading').toArray());
-  const allRefills = liveRefills || [];
+  const allRefills = liveRefills || EMPTY_REFILLS;
 
   const allProcessedRefills = useMemo(() => calculatePetrolIntervals(allRefills), [allRefills]);
   const monthlyRefills = useMemo(
     () => allProcessedRefills.filter(r => r.date.startsWith(selectedMonth)).reverse(),
     [allProcessedRefills, selectedMonth]
   );
-  const monthlyStats = useMemo(() => calculateMonthlyPetrolStats(allRefills, selectedMonth), [allRefills, selectedMonth]);
-  const previousMonth = addMonthsLocalDate(selectedMonth, -1);
-  const prevStats = useMemo(() => calculateMonthlyPetrolStats(allRefills, previousMonth), [allRefills, previousMonth]);
+  const runs = useMemo(() => summarizeRefillRuns(allProcessedRefills), [allProcessedRefills]);
+  const monthKm = monthlyRefills.reduce((sum, r) => sum + (r.distanceUntilNextRefill ?? 0), 0);
+  const longestRun = Math.max(1, ...monthlyRefills.map(r => r.distanceUntilNextRefill ?? 0));
 
   const lastPrice = getLatestPricePerLitre(allRefills, FALLBACK_PRICE_PER_LITRE);
   const latestRefill = allProcessedRefills.length > 0 ? allProcessedRefills[allProcessedRefills.length - 1] : null;
@@ -113,22 +65,22 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
   // Form state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingRefill, setEditingRefill] = useState<PetrolRefill | null>(null);
-  const [entryMode, setEntryMode] = useState<'amount' | 'litres'>('amount');
   const [date, setDate] = useState(getTodayLocalDateStr());
   const [odometerReading, setOdometerReading] = useState('');
   const [amountPaid, setAmountPaid] = useState('');
-  const [litres, setLitres] = useState('');
   const [pricePerLitre, setPricePerLitre] = useState('');
-  const [isFullTank, setIsFullTank] = useState(false);
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [showMore, setShowMore] = useState(false);
 
+  const amountNum = parseFloat(amountPaid);
   const priceNum = parseFloat(pricePerLitre);
-  const computedLitres = entryMode === 'amount' ? litresFromAmount(parseFloat(amountPaid), priceNum) : parseFloat(litres);
-  const computedCost = entryMode === 'amount'
-    ? normalizeMoney(parseFloat(amountPaid) || 0)
-    : (computedLitres > 0 && priceNum > 0 ? multiplyMoney(computedLitres, priceNum) : 0);
+  // An older refill may have been typed in litres, so keep its exact figure
+  // unless the amount or the rate really changes.
+  const amountUnchanged = editingRefill !== null
+    && amountNum === editingRefill.totalCost
+    && priceNum === editingRefill.pricePerLitre;
+  const computedLitres = amountUnchanged ? editingRefill.litres : litresFromAmount(amountNum, priceNum);
   const odoNum = parseFloat(odometerReading);
   const kmSinceLast = !editingRefill && previousOdoSuggestion > 0 && odoNum > previousOdoSuggestion
     ? odoNum - previousOdoSuggestion
@@ -166,9 +118,7 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
     e.preventDefault();
     setFormError(null);
 
-    const currentOdo = parseFloat(odometerReading);
-    const qtyLitres = computedLitres;
-    const priceLtr = priceNum;
+    const currentOdo = odoNum;
 
     const sortedOtherRefills = allRefills
       .filter(r => !editingRefill || r.id !== editingRefill.id)
@@ -182,25 +132,28 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
       }
     }
 
-    if (entryMode === 'amount' && !(parseFloat(amountPaid) > 0)) {
-      setFormError('Enter how many rupees of petrol you bought.');
+    if (!(amountNum > 0)) {
+      setFormError('Kitne rupay ka petrol dalwaya, wo likhein.');
       return;
     }
-    if (!(priceLtr > 0)) {
-      setFormError('Enter the price per litre.');
+    if (!(currentOdo > 0)) {
+      setFormError('Meter ki reading likhein.');
       return;
     }
-
-    const validation = validateRefillInput(currentOdo, qtyLitres, priceLtr, precedingOdo);
-    if (!validation.isValid) {
-      setFormError(validation.error || 'Please check the refill details.');
+    if (!(priceNum > 0) || !(computedLitres > 0)) {
+      setShowMore(true);
+      setFormError('Petrol ka rate (per litre) theek karein.');
+      return;
+    }
+    if (precedingOdo > 0 && currentOdo <= precedingOdo) {
+      setFormError(`Meter pichli reading (${formatNumber(precedingOdo, 0)} km) se zyada hona chahiye.`);
       return;
     }
 
     const succeedingRecord = sortedOtherRefills.find(r => r.date > date && r.odometerReading < currentOdo);
     if (succeedingRecord) {
       setFormError(
-        `Meter reading ${currentOdo} km is higher than the later refill on ${formatDate(succeedingRecord.date, 'medium')} (${succeedingRecord.odometerReading} km). Please check it.`
+        `Ye meter ${formatDate(succeedingRecord.date, 'medium')} wali baad ki entry (${formatNumber(succeedingRecord.odometerReading, 0)} km) se zyada hai. Dobara check karein.`
       );
       return;
     }
@@ -210,10 +163,9 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
       await db.petrol_refills.update(editingRefill.id, {
         date,
         odometerReading: currentOdo,
-        litres: qtyLitres,
-        pricePerLitre: priceLtr,
-        totalCost: computedCost,
-        isFullTank,
+        litres: computedLitres,
+        pricePerLitre: priceNum,
+        totalCost: normalizeMoney(amountNum),
         notes: notes.trim() || undefined,
         updatedAt: nowIso
       });
@@ -222,10 +174,10 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
         id: `refill_${Date.now()}`,
         date,
         odometerReading: currentOdo,
-        litres: qtyLitres,
-        pricePerLitre: priceLtr,
-        totalCost: computedCost,
-        isFullTank,
+        litres: computedLitres,
+        pricePerLitre: priceNum,
+        totalCost: normalizeMoney(amountNum),
+        isFullTank: false,
         distanceTravelled: 0,
         mileageKmpl: 0,
         costPerKm: 0,
@@ -237,20 +189,16 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
     }
 
     await recalculateAllRefills();
-    if (!editingRefill) saveFullTankPref(isFullTank);
     setIsAddModalOpen(false);
     setEditingRefill(null);
   };
 
   const openNewRefill = () => {
     setEditingRefill(null);
-    setEntryMode('amount');
     setDate(getTodayLocalDateStr());
     setOdometerReading('');
     setAmountPaid('');
-    setLitres('');
     setPricePerLitre(String(lastPrice));
-    setIsFullTank(readFullTankPref());
     setNotes('');
     setFormError(null);
     setShowMore(false);
@@ -268,166 +216,129 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
 
   const handleOpenEdit = (refill: PetrolRefill) => {
     setEditingRefill(refill);
-    setEntryMode('litres');
     setDate(refill.date);
     setOdometerReading(refill.odometerReading.toString());
     setAmountPaid(String(refill.totalCost));
-    setLitres(refill.litres.toString());
     setPricePerLitre(refill.pricePerLitre.toString());
-    setIsFullTank(Boolean(refill.isFullTank));
     setNotes(refill.notes || '');
     setFormError(null);
-    setShowMore(Boolean(refill.notes));
+    setShowMore(false);
     setIsAddModalOpen(true);
   };
 
   const handleDeleteRefill = async (refill: PetrolRefill) => {
-    if (!confirm(`Delete the ${formatCurrency(refill.totalCost)} refill on ${formatDate(refill.date, 'medium')}?`)) return;
+    if (!confirm(`${formatDate(refill.date, 'medium')} ka ${formatCurrency(refill.totalCost)} wala petrol delete karein?`)) return;
     await db.petrol_refills.delete(refill.id);
     await recalculateAllRefills();
+    setIsAddModalOpen(false);
+    setEditingRefill(null);
   };
-
-  const switchMode = (mode: 'amount' | 'litres') => {
-    if (mode === entryMode) return;
-    // Carry the current numbers across so nothing is lost when switching.
-    if (mode === 'litres' && computedLitres > 0) setLitres(String(computedLitres));
-    if (mode === 'amount' && computedCost > 0) setAmountPaid(String(Math.round(computedCost)));
-    setEntryMode(mode);
-    setFormError(null);
-  };
-
-  const spendChange = percentChange(monthlyStats.monthlyCost, prevStats.monthlyCost);
-  const costKmChange = percentChange(monthlyStats.avgRefillCostPerKm, prevStats.avgRefillCostPerKm);
-  const mileageChange = percentChange(monthlyStats.avgMileage, prevStats.avgMileage);
-  const prevMonthLabel = getMonthYearFormatted(previousMonth).split(' ')[0];
 
   return (
-    <div className="space-y-4 sm:space-y-6 pb-12">
+    <div className="space-y-4 sm:space-y-5 pb-12">
       <PageHeader
         icon={Fuel}
         title="Petrol"
-        subtitle="What you spend on fuel, how far it takes you, and your bike/car's mileage."
-        primaryAction={{ label: '+ Add refill', onClick: openNewRefill }}
-        secondaryAction={onOpenReport ? { label: 'Petrol report', icon: FileText, onClick: onOpenReport } : undefined}
+        subtitle="Petrol dalwane ke baad kitne km chala"
+        primaryAction={{ label: '+ Petrol dalwaya', onClick: openNewRefill }}
+        secondaryAction={onOpenReport ? { label: 'Report', icon: FileText, onClick: onOpenReport } : undefined}
       />
 
-      {/* Monthly summary */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <StatTile
-          label="Spent"
-          value={formatCurrency(monthlyStats.monthlyCost)}
-          sub={<>
-            <span>{formatNumber(monthlyStats.monthlyLitres, 1)} L · {monthlyRefills.length} {monthlyRefills.length === 1 ? 'refill' : 'refills'}</span>
-            <ChangeBadge change={spendChange} />
-          </>}
-        />
-        <StatTile
-          label="Cost per km"
-          value={monthlyStats.avgRefillCostPerKm > 0 ? `Rs ${formatNumber(monthlyStats.avgRefillCostPerKm, 2)}` : '—'}
-          accent="text-cyan-300"
-          sub={monthlyStats.avgRefillCostPerKm > 0
-            ? <><span>vs {prevMonthLabel}</span><ChangeBadge change={costKmChange} /></>
-            : <span>Shows after your next refill</span>}
-        />
-        <StatTile
-          label="Mileage"
-          value={monthlyStats.avgMileage > 0 ? `${formatNumber(monthlyStats.avgMileage, 1)} km/L` : '—'}
-          accent="text-teal-300"
-          sub={monthlyStats.avgMileage > 0
-            ? <><span>full tank to full tank</span><ChangeBadge change={mileageChange} lowerIsGood={false} /></>
-            : <span>Needs two full-tank refills</span>}
-        />
-        <StatTile
-          label="Distance"
-          value={`${formatNumber(monthlyStats.loggedTravelKm, 0)} km`}
-          sub={<span>between refills this month</span>}
-        />
-      </div>
-
-      {/* Latest refill */}
-      {latestRefill && (
-        <div className="bg-[#0B1D2C] border border-amber-500/30 rounded-2xl p-3.5 flex items-center gap-3">
-          <div className="w-10 h-10 shrink-0 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
-            <Fuel className="w-5 h-5 text-amber-300" />
+      {/* The one number that matters: how far the last petrol went */}
+      {runs.current && (
+        <div className="bg-[#0B1D2C] rounded-3xl border border-[rgba(24,230,190,0.28)] overflow-hidden">
+          <div className="p-5">
+            {runs.lastRun ? (
+              <>
+                <div className="text-sm font-semibold text-[#A9BDCC]">Pichla petrol itna chala</div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-5xl sm:text-6xl font-extrabold tracking-tight text-[#18E6BE]">
+                    {formatNumber(runs.lastRun.distanceUntilNextRefill!, 0)}
+                  </span>
+                  <span className="text-xl font-bold text-[#18E6BE]">km</span>
+                </div>
+                <div className="mt-1.5 text-sm text-[#A9BDCC]">
+                  {refillDate(runs.lastRun.date)} ko {formatCurrency(runs.lastRun.totalCost)} ka dalwaya tha
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-lg font-bold text-[#F4F8FB]">Pehli entry ho gayi</div>
+                <div className="mt-1 text-sm text-[#A9BDCC]">
+                  Agli dafa petrol dalwate waqt meter likhein, phir yahan nazar aayega ke ye petrol kitne km chala.
+                </div>
+              </>
+            )}
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">Last refill · {formatDate(latestRefill.date, 'medium')}</div>
-            <div className="text-sm text-slate-200">
-              <strong className="text-slate-50">{formatCurrency(latestRefill.totalCost)}</strong> · {formatNumber(latestRefill.litres, 2)} L at Rs {formatNumber(latestRefill.pricePerLitre, 2)}
+
+          {runs.lastRun && (
+            <div className="grid grid-cols-2 border-t border-[rgba(70,150,180,0.18)] divide-x divide-[rgba(70,150,180,0.18)]">
+              <div className="px-5 py-3">
+                <div className="text-xs text-[#A9BDCC]">Average ek dafa mein</div>
+                <div className="text-lg font-bold text-[#F4F8FB]">{formatNumber(runs.avgKmPerRefill, 0)} km</div>
+              </div>
+              <div className="px-5 py-3">
+                <div className="text-xs text-[#A9BDCC]">Average 1 litre mein</div>
+                <div className="text-lg font-bold text-[#F4F8FB]">
+                  {runs.kmPerLitre > 0 ? `~${formatNumber(runs.kmPerLitre, 1)} km` : '—'}
+                </div>
+              </div>
             </div>
-            <div className="text-[11px] text-slate-400">Meter {formatNumber(latestRefill.odometerReading, 0)} km · distance shows when you add the next refill</div>
+          )}
+
+          <div className="px-5 py-3 border-t border-[rgba(70,150,180,0.18)] bg-[#F7B733]/[0.06] text-sm text-[#A9BDCC]">
+            <span className="font-semibold text-[#F7B733]">Abhi chal raha hai:</span>{' '}
+            {refillDate(runs.current.date)} wala petrol, meter {formatNumber(runs.current.odometerReading, 0)} se
           </div>
         </div>
       )}
 
-      {/* Refill list */}
+      {/* Refills of the month */}
       <div>
-        <div className="flex items-baseline justify-between mb-2.5">
-          <h3 className="font-bold text-slate-100 text-sm sm:text-base">Refills in {getMonthYearFormatted(selectedMonth)}</h3>
-          <span className="text-xs text-slate-400">{monthlyRefills.length}</span>
+        <div className="flex items-baseline justify-between gap-3 mb-2.5">
+          <h3 className="font-bold text-[#F4F8FB] text-base">{getMonthYearFormatted(selectedMonth)}</h3>
+          {monthKm > 0 && <span className="text-sm text-[#A9BDCC]">Kul {formatNumber(monthKm, 0)} km</span>}
         </div>
 
         {monthlyRefills.length === 0 ? (
           <EmptyState
             icon={Fuel}
-            title="No refills this month"
-            description={`Nothing logged for ${getMonthYearFormatted(selectedMonth)} yet.`}
-            action={{ label: '+ Add refill', onClick: openNewRefill }}
+            title="Is mahine koi entry nahi"
+            description="Petrol dalwate waqt sirf raqam aur meter ki reading likhein."
+            action={{ label: 'Petrol dalwaya', onClick: openNewRefill }}
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {monthlyRefills.map(refill => (
-              <div key={refill.id} className="bg-[#0B1D2C] rounded-2xl border border-slate-700/50 p-3.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-slate-100">{formatDate(refill.date, 'medium')}</span>
-                      <TypeBadge refill={refill} />
+          <div className="bg-[#0B1D2C] rounded-2xl border border-[rgba(70,150,180,0.18)] divide-y divide-[rgba(70,150,180,0.14)] overflow-hidden">
+            {monthlyRefills.map(refill => {
+              const km = refill.distanceUntilNextRefill;
+              return (
+                <button
+                  key={refill.id}
+                  type="button"
+                  onClick={() => handleOpenEdit(refill)}
+                  className="w-full text-left px-4 py-3.5 flex items-center gap-3 hover:bg-[#102638] active:bg-[#102638] transition-colors"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="font-semibold text-[#F4F8FB]">{refillDate(refill.date)}</span>
+                      {km !== null
+                        ? <span className="text-xl font-extrabold text-[#18E6BE] whitespace-nowrap">{formatNumber(km, 0)} km</span>
+                        : <span className="text-sm font-semibold text-[#F7B733] whitespace-nowrap">Chal raha hai</span>}
                     </div>
-                    <div className="text-xs text-slate-400 mt-0.5">
-                      {formatNumber(refill.litres, 2)} L × Rs {formatNumber(refill.pricePerLitre, 2)} · meter {formatNumber(refill.odometerReading, 0)} km
+                    <div className="mt-0.5 text-xs text-[#A9BDCC]">
+                      {formatCurrency(refill.totalCost)} · meter {formatNumber(refill.odometerReading, 0)}
                     </div>
-                    {refill.notes && <div className="text-xs text-slate-300 mt-0.5 break-words">{refill.notes}</div>}
+                    {refill.notes && <div className="mt-0.5 text-xs text-[#A9BDCC] break-words">{refill.notes}</div>}
+                    {km !== null && (
+                      <div className="mt-2 h-1 rounded-full bg-[#102638]" aria-hidden="true">
+                        <div className="h-full rounded-full bg-[#18E6BE]/60" style={{ width: `${(km / longestRun) * 100}%` }} />
+                      </div>
+                    )}
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-base font-extrabold text-slate-50">{formatCurrency(refill.totalCost)}</div>
-                    <div className="flex items-center justify-end gap-0.5 mt-0.5">
-                      <button onClick={() => handleOpenEdit(refill)} className="p-1.5 text-slate-400 hover:text-cyan-300 rounded-lg hover:bg-[#102638]" aria-label="Edit refill">
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button onClick={() => handleDeleteRefill(refill)} className="p-1.5 text-slate-500 hover:text-rose-400 rounded-lg hover:bg-[#102638]" aria-label="Delete refill">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-800 text-center">
-                  <div>
-                    <div className="text-[10px] uppercase text-slate-500 font-semibold">Ran</div>
-                    <div className="text-sm font-bold text-slate-100">
-                      {refill.isRefillSegmentComplete && refill.distanceUntilNextRefill !== null
-                        ? `${formatNumber(refill.distanceUntilNextRefill, 0)} km`
-                        : <span className="text-amber-300 text-xs">In progress</span>}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-slate-500 font-semibold">Per km</div>
-                    <div className="text-sm font-bold text-cyan-300">
-                      {refill.refillCostPerKm !== null ? `Rs ${formatNumber(refill.refillCostPerKm, 2)}` : '—'}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-slate-500 font-semibold">Mileage</div>
-                    <div className="text-sm font-bold text-teal-300">
-                      {refill.calculationType === 'completed' && refill.mileageKmpl > 0
-                        ? `${formatNumber(refill.mileageKmpl, 1)} km/L`
-                        : <span className="text-slate-500 text-xs">{refill.calculationType === 'baseline' ? 'Starting point' : '—'}</span>}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
+                  <ChevronRight className="w-4 h-4 shrink-0 text-[#6F899B]" />
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -440,178 +351,130 @@ export const PetrolTracker: React.FC<PetrolTrackerProps> = ({
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
+            aria-labelledby="petrol-form-title"
           >
             <div className="flex items-center justify-between px-4 sm:px-5 pt-4 pb-3 border-b border-slate-800">
-              <h3 className="font-bold text-slate-100 text-lg flex items-center gap-2">
+              <h3 id="petrol-form-title" className="font-bold text-slate-100 text-lg flex items-center gap-2">
                 <Fuel className="w-5 h-5 text-[#18E6BE]" />
-                {editingRefill ? 'Edit refill' : 'Add refill'}
+                {editingRefill ? 'Entry badlein' : 'Petrol dalwaya'}
               </h3>
-              <button onClick={() => setIsAddModalOpen(false)} className="p-2 -mr-1 text-slate-400 hover:text-slate-200 rounded-xl hover:bg-[#102638]" aria-label="Close">
+              <button onClick={() => setIsAddModalOpen(false)} className="p-2 -mr-1 text-slate-400 hover:text-slate-200 rounded-xl hover:bg-[#102638]" aria-label="Band karein">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveRefill} className="space-y-4 px-4 sm:px-5 py-4" style={{ paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 1rem), 1rem)' }}>
+            <form noValidate onSubmit={handleSaveRefill} className="space-y-4 px-4 sm:px-5 py-4" style={{ paddingBottom: 'max(calc(env(safe-area-inset-bottom, 0px) + 1rem), 1rem)' }}>
               {formError && (
-                <div className="p-3 bg-rose-950/40 border border-rose-500/40 rounded-xl text-rose-300 text-xs flex items-start gap-2">
+                <div role="alert" className="p-3 bg-rose-950/40 border border-rose-500/40 rounded-xl text-rose-300 text-sm flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
                   <div className="flex-1 font-semibold">{formError}</div>
                 </div>
               )}
 
-              {/* How did you buy it */}
-              <div className="grid grid-cols-2 gap-1 p-1 bg-[#071724] rounded-xl border border-slate-800">
-                {([['amount', 'By rupees'], ['litres', 'By litres']] as const).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => switchMode(mode)}
-                    className={`py-2 rounded-lg text-xs font-bold transition-colors ${entryMode === mode ? 'bg-[#18E6BE] text-slate-950' : 'text-slate-400'}`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div>
+                <label htmlFor="petrol-amount" className="block text-sm font-medium text-slate-300 mb-1">Kitne rupay ka</label>
+                <input
+                  id="petrol-amount"
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  placeholder="1000"
+                  value={amountPaid}
+                  onChange={(e) => { setAmountPaid(e.target.value); setFormError(null); }}
+                  className={`${inputClass} text-xl font-bold`}
+                  autoFocus={!editingRefill}
+                />
+                <div className="grid grid-cols-4 gap-2 mt-2">
+                  {[500, 1000, 1500, 2000].map(v => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => { setAmountPaid(String(v)); setFormError(null); }}
+                      className={`py-2 rounded-lg text-sm font-semibold border ${amountNum === v ? 'bg-[#18E6BE]/15 text-[#18E6BE] border-[#18E6BE]/50' : 'bg-[#102638] text-slate-300 border-slate-700'}`}
+                    >
+                      {formatNumber(v, 0)}
+                    </button>
+                  ))}
+                </div>
               </div>
-
-              {entryMode === 'amount' ? (
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Amount paid (PKR)</label>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    step="any"
-                    min="1"
-                    placeholder="e.g. 2000"
-                    value={amountPaid}
-                    onChange={(e) => { setAmountPaid(e.target.value); setFormError(null); }}
-                    className={`${inputClass} text-lg font-bold`}
-                    autoFocus={!editingRefill}
-                  />
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {[500, 1000, 2000, 3000, 5000].map(v => (
-                      <button
-                        key={v}
-                        type="button"
-                        onClick={() => { setAmountPaid(String(v)); setFormError(null); }}
-                        className="px-2.5 py-1 rounded-lg bg-[#102638] text-slate-300 text-[11px] font-semibold border border-slate-700 hover:border-cyan-500/40"
-                      >
-                        {formatNumber(v, 0)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Litres</label>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    step="any"
-                    min="0.1"
-                    placeholder="e.g. 10.5"
-                    value={litres}
-                    onChange={(e) => { setLitres(e.target.value); setFormError(null); }}
-                    className={`${inputClass} text-lg font-bold`}
-                  />
-                </div>
-              )}
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-medium text-slate-300">Meter reading (km)</label>
-                  {previousOdoSuggestion > 0 && !editingRefill && (
-                    <span className="text-[11px] text-cyan-400 font-semibold">Last: {formatNumber(previousOdoSuggestion, 0)} km</span>
-                  )}
-                </div>
+                <label htmlFor="petrol-meter" className="block text-sm font-medium text-slate-300 mb-1">Bike ka meter (km)</label>
                 <div className="relative">
-                  <Gauge className="w-4 h-4 text-cyan-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Gauge className="w-5 h-5 text-cyan-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
-                    type="number"
-                    inputMode="numeric"
-                    step="any"
-                    required
-                    placeholder={previousOdoSuggestion ? `more than ${previousOdoSuggestion}` : 'e.g. 12400'}
-                    value={odometerReading}
-                    onChange={(e) => { setOdometerReading(e.target.value); setFormError(null); }}
-                    className={`${inputClass} pl-9 font-mono font-bold text-base`}
-                  />
-                </div>
-                {kmSinceLast !== null && (
-                  <p className="text-[11px] text-teal-300 mt-1 flex items-center gap-1">
-                    <Navigation className="w-3 h-3" /> {formatNumber(kmSinceLast, 0)} km since the last refill
-                  </p>
-                )}
-              </div>
-
-              <label className="flex items-start gap-3 p-3 bg-[#102638] rounded-xl border border-cyan-500/30 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={isFullTank}
-                  onChange={(e) => setIsFullTank(e.target.checked)}
-                  className="mt-0.5 w-5 h-5 rounded border-slate-700 accent-[#18E6BE] cursor-pointer"
-                />
-                <div className="flex-1">
-                  <span className="text-sm font-bold text-slate-100">Tank filled to full</span>
-                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                    Tick only for a full tank. Two full tanks give an exact km/L. Cost per km works for every refill.
-                  </p>
-                </div>
-              </label>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Price / litre</label>
-                  <input
+                    id="petrol-meter"
                     type="number"
                     inputMode="decimal"
                     step="any"
-                    min="0"
-                    value={pricePerLitre}
-                    onChange={(e) => { setPricePerLitre(e.target.value); setFormError(null); }}
-                    className={`${inputClass} font-bold`}
+                    placeholder={previousOdoSuggestion ? String(previousOdoSuggestion) : '12400'}
+                    value={odometerReading}
+                    onChange={(e) => { setOdometerReading(e.target.value); setFormError(null); }}
+                    className={`${inputClass} pl-10 text-xl font-bold`}
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">Date</label>
-                  <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
-                </div>
-              </div>
-
-              <div className="bg-[#071724] px-3 py-2.5 rounded-xl border border-slate-800 flex items-center justify-between text-sm">
-                <span className="text-slate-400">
-                  {computedLitres > 0 ? `${formatNumber(computedLitres, 2)} L` : '— L'}
-                </span>
-                <span className="font-bold text-[#18E6BE]">{formatCurrency(computedCost)}</span>
+                {kmSinceLast !== null ? (
+                  <p className="mt-2 px-3 py-2.5 rounded-xl bg-[#18E6BE]/10 text-sm text-[#18E6BE]" aria-live="polite">
+                    Pichla petrol <strong className="text-base">{formatNumber(kmSinceLast, 0)} km</strong> chala
+                  </p>
+                ) : previousOdoSuggestion > 0 && !editingRefill && (
+                  <p className="mt-1.5 text-xs text-slate-400">Pichli dafa meter {formatNumber(previousOdoSuggestion, 0)} tha</p>
+                )}
               </div>
 
               <button
                 type="button"
                 onClick={() => setShowMore(v => !v)}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[#071724] border border-slate-800 text-xs font-semibold text-slate-300"
+                aria-expanded={showMore}
+                className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-[#071724] border border-slate-800 text-sm text-slate-300"
               >
-                <span>Add a note</span>
-                <ChevronDown className={`w-4 h-4 transition-transform ${showMore ? 'rotate-180' : ''}`} />
+                <span className="truncate">
+                  {date === getTodayLocalDateStr() ? 'Aaj' : refillDate(date)} · rate Rs {pricePerLitre || '—'}
+                </span>
+                <span className="flex items-center gap-1 shrink-0 text-slate-400">
+                  Badlein <ChevronDown className={`w-4 h-4 transition-transform ${showMore ? 'rotate-180' : ''}`} />
+                </span>
               </button>
               {showMore && (
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Note</label>
-                <input
-                  type="text"
-                  placeholder="e.g. PSO, highway trip"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  className={inputClass}
-                />
-              </div>
-
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="petrol-date" className="block text-xs font-medium text-slate-300 mb-1">Tareekh</label>
+                      <input id="petrol-date" type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={inputClass} />
+                    </div>
+                    <div>
+                      <label htmlFor="petrol-rate" className="block text-xs font-medium text-slate-300 mb-1">Rate per litre</label>
+                      <input
+                        id="petrol-rate"
+                        type="number"
+                        inputMode="decimal"
+                        step="any"
+                        value={pricePerLitre}
+                        onChange={(e) => { setPricePerLitre(e.target.value); setFormError(null); }}
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="petrol-note" className="block text-xs font-medium text-slate-300 mb-1">Note</label>
+                    <input id="petrol-note" type="text" value={notes} onChange={(e) => setNotes(e.target.value)} className={inputClass} />
+                  </div>
+                </div>
               )}
 
               <div className="flex gap-2 pt-1">
-                <button type="button" onClick={() => setIsAddModalOpen(false)} className="flex-1 py-3 bg-[#102638] text-slate-200 font-semibold rounded-xl text-sm border border-slate-700">
-                  Cancel
-                </button>
-                <button type="submit" className="flex-[2] py-3 bg-[#18E6BE] hover:bg-[#23F2CB] text-slate-950 font-bold rounded-xl text-sm">
-                  {editingRefill ? 'Save changes' : 'Save refill'}
+                {editingRefill && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRefill(editingRefill)}
+                    className="px-4 py-3 bg-[#102638] text-rose-300 rounded-xl border border-slate-700"
+                    aria-label="Entry delete karein"
+                  >
+                    <Trash2 className="w-5 h-5" />
+                  </button>
+                )}
+                <button type="submit" className="flex-1 py-3 bg-[#18E6BE] hover:bg-[#23F2CB] text-slate-950 font-bold rounded-xl text-base">
+                  Save karein
                 </button>
               </div>
             </form>

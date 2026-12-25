@@ -68,7 +68,7 @@ export const QuickAddSheet: React.FC<QuickAddSheetProps> = ({
     {
       id: 'petrol' as NavTab,
       label: 'Petrol Refill',
-      subtitle: 'Fuel, Odometer & KM/L',
+      subtitle: 'Kitne km chala',
       icon: Fuel,
       color: 'bg-[#0B1D2C] text-[#FF627B] border-[rgba(255,98,123,0.25)]',
       badge: 'Mileage'
