@@ -2,7 +2,7 @@
  * Loan (Udhaar) helpers: balances, due-date status, person grouping,
  * payment checks and WhatsApp reminder text. Pure functions so they can be tested.
  */
-import type { LoanTransaction, PersonLoanGroup } from '../types/index.ts';
+import type { LoanPayment, LoanTransaction, PersonLoanGroup } from '../types/index.ts';
 import { addMoney, subtractMoney } from './money.ts';
 
 export const DUE_SOON_DAYS = 7;
@@ -80,7 +80,10 @@ const URGENCY: Record<LoanDueKind, number> = {
 export function compareDueUrgency(a: LoanDueStatus, b: LoanDueStatus): number {
   const diff = URGENCY[a.kind] - URGENCY[b.kind];
   if (diff !== 0) return diff;
-  return (a.days ?? Infinity) - (b.days ?? Infinity);
+  const aDays = a.days ?? Infinity;
+  const bDays = b.days ?? Infinity;
+  // Infinity - Infinity is NaN, which would break the sort.
+  return aDays === bDays ? 0 : aDays - bDays;
 }
 
 export function personKey(name: string): string {
@@ -321,4 +324,47 @@ export function getRecentPeople(loans: LoanTransaction[], limit = 8): string[] {
     .sort((a, b) => b.when.localeCompare(a.when))
     .slice(0, limit)
     .map(p => p.name);
+}
+
+export interface LoanLedgerEntry {
+  id: string;
+  kind: 'loan' | 'payment';
+  loan: LoanTransaction;
+  payment?: LoanPayment;
+  date: string;
+  amount: number;
+  /** 'out' = money left your hand (lent, or paid back); 'in' = money came to you. */
+  direction: 'out' | 'in';
+  /** Net balance after this entry. Positive = they owe you, negative = you owe them. */
+  balance: number;
+}
+
+/** One person's loans and payments as a single khata with a running balance, newest first. */
+export function buildPersonLedger(loans: LoanTransaction[]): LoanLedgerEntry[] {
+  const rows: LoanLedgerEntry[] = [];
+  for (const loan of loans) {
+    const given = loan.type === 'given';
+    rows.push({
+      id: loan.id, kind: 'loan', loan, date: loan.date, amount: loan.principalAmount,
+      direction: given ? 'out' : 'in', balance: 0
+    });
+    for (const payment of loan.payments || []) {
+      rows.push({
+        id: `${loan.id}_${payment.id}`, kind: 'payment', loan, payment, date: payment.date, amount: payment.amount,
+        direction: given ? 'in' : 'out', balance: 0
+      });
+    }
+  }
+  const createdAt = (r: LoanLedgerEntry) => (r.payment ? r.payment.createdAt : r.loan.createdAt) || '';
+  rows.sort((a, b) =>
+    a.date.localeCompare(b.date) ||
+    createdAt(a).localeCompare(createdAt(b)) ||
+    (a.kind === b.kind ? 0 : a.kind === 'loan' ? -1 : 1)
+  );
+  let balance = 0;
+  for (const row of rows) {
+    balance = row.direction === 'out' ? addMoney(balance, row.amount) : subtractMoney(balance, row.amount);
+    row.balance = balance;
+  }
+  return rows.reverse();
 }
