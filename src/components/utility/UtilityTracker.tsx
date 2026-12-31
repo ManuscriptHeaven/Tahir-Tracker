@@ -1,569 +1,263 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
+import { ArrowDownLeft, ChevronDown, FileText, MessageCircle, Plus, Users, Zap } from 'lucide-react';
 import { db } from '../../db/db';
-import { UtilityBill } from '../../types';
-import { 
-  calculateUtilityNetBalance, 
-  getUtilityPaymentStatus 
-} from '../../utils/utilityCalculations';
-import { formatCurrency, getMonthYearFormatted } from '../../utils/formatters';
-import { 
-  Zap, 
-  User, 
-  CreditCard, 
-  Edit3, 
-  Trash2, 
-  Filter, 
-  FileText,
-  TrendingDown,
-  CheckCircle2
-} from 'lucide-react';
-import { PageHeader } from '../ui/PageHeader';
-import { MetricCard } from '../ui/MetricCard';
-import { StatusBadge } from '../ui/StatusBadge';
+import { UtilityBill, UtilityPayment } from '../../types';
+import { getMonthYearFormatted } from '../../utils/formatters';
+import {
+  buildUtilityKhata,
+  buildUtilityKhataMessage,
+  buildUtilityMonthMessage,
+  electricityChange,
+  UtilityMonth
+} from '../../utils/utilityKhata';
 import { EmptyState } from '../ui/EmptyState';
-import { AddEditUtilityBillModal } from './AddEditUtilityBillModal';
-import { UtilityPaymentModal } from './UtilityPaymentModal';
-import { PersonManagementModal } from './PersonManagementModal';
+import { EMPTY_LIST, financeCard, formatAmount } from '../finance/financeUi';
+import { balanceColor, chipClass, Sheet } from '../loan/loanUi';
+import { UtilityBillSheet } from './UtilityBillSheet';
+import { monthStatus, UtilityMonthActions, UtilityMonthDetail } from './UtilityMonthDetail';
+import { UtilityPaymentSheet } from './UtilityPaymentSheet';
+import { UtilityPeopleSheet } from './UtilityPeopleSheet';
+
+export type UtilityEntryRequest = { kind: 'utility_bill' | 'utility_people'; nonce: number };
 
 interface UtilityTrackerProps {
   onOpenReport?: () => void;
+  /** Set by the bottom + button to open a form straight away. */
+  entryRequest?: UtilityEntryRequest | null;
+  onEntryHandled?: () => void;
 }
 
-type DateFilterOption = 'all' | 'current_year' | 'previous_year' | 'custom';
+const openWhatsApp = (text: string) =>
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
 
-export const UtilityTracker: React.FC<UtilityTrackerProps> = ({ onOpenReport }) => {
-  const [selectedPersonId, setSelectedPersonId] = useState<string>('');
-  const [dateFilter, setDateFilter] = useState<DateFilterOption>('all');
-  const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
+const MonthRow: React.FC<{ month: UtilityMonth; selected: boolean; onClick: () => void }> = ({ month, selected, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className={`w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-[#102638]/50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#18E6BE] ${selected ? 'lg:bg-[#102638]' : ''}`}
+  >
+    <span className="flex-1 min-w-0">
+      <span className="block font-semibold text-[15px] text-[#F4F8FB]">{getMonthYearFormatted(month.bill.monthYear).split(' ')[0]}</span>
+      <span className="block text-xs text-[#A9BDCC] mt-0.5 tabular-nums">Bill {formatAmount(month.total)}, mile {formatAmount(month.paid)}</span>
+    </span>
+    <span className="shrink-0 text-right">
+      {month.balance !== 0 && <span className={`block font-bold text-base tabular-nums ${balanceColor(month.balance)}`}>{formatAmount(Math.abs(month.balance))}</span>}
+      <span className={month.balance === 0 ? 'text-sm font-semibold text-[#A9BDCC]' : 'text-xs text-[#A9BDCC]'}>{monthStatus(month.balance)}</span>
+    </span>
+  </button>
+);
 
-  // Modals state
-  const [isAddEditModalOpen, setIsAddEditModalOpen] = useState(false);
-  const [billToEdit, setBillToEdit] = useState<UtilityBill | null>(null);
+export const UtilityTracker: React.FC<UtilityTrackerProps> = ({ onOpenReport, entryRequest, onEntryHandled }) => {
+  const livePersons = useLiveQuery(() => db.utility_persons.toArray());
+  const liveBills = useLiveQuery(() => db.utility_bills.toArray());
+  const livePayments = useLiveQuery(() => db.utility_payments.toArray());
+  const loaded = Boolean(livePersons && liveBills && livePayments);
+  const persons = livePersons || EMPTY_LIST;
 
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
-  const [selectedBillForPayment, setSelectedBillForPayment] = useState<UtilityBill | null>(null);
+  const [selectedPersonId, setSelectedPersonId] = useState('');
+  const [openBillId, setOpenBillId] = useState<string | null>(null);
+  const [expandedYears, setExpandedYears] = useState<number[]>([]);
+  const [billForm, setBillForm] = useState<{ bill: UtilityBill | null } | null>(null);
+  const [paymentForm, setPaymentForm] = useState<{ billId?: string; payment?: UtilityPayment } | null>(null);
+  const [peopleOpen, setPeopleOpen] = useState(false);
 
-  const [isPersonModalOpen, setIsPersonModalOpen] = useState(false);
+  const person = persons.find(p => p.id === selectedPersonId) || persons[0] || null;
+  const bills = useMemo(() => (liveBills || []).filter(b => b.personId === person?.id), [liveBills, person?.id]);
+  const khata = useMemo(() => buildUtilityKhata(bills, livePayments || []), [bills, livePayments]);
+  const years = useMemo(() => {
+    const byYear = new Map<number, UtilityMonth[]>();
+    for (const m of khata.months) byYear.set(m.bill.year, [...(byYear.get(m.bill.year) || []), m]);
+    return [...byYear.entries()];
+  }, [khata]);
 
-  // Dexie Queries
-  const persons = useLiveQuery(() => db.utility_persons.toArray()) || [];
-  const allBills = useLiveQuery(() => db.utility_bills.toArray()) || [];
-  const allPayments = useLiveQuery(() => db.utility_payments.toArray()) || [];
+  const openMonth = khata.months.find(m => m.bill.id === openBillId) || null;
+  // Large screens always show a month next to the list.
+  const shownMonth = openMonth || khata.months[0] || null;
 
-  // Active Person
-  const currentPerson = persons.find(p => p.id === selectedPersonId) || persons[0] || null;
+  // Open a form when asked from the bottom + button (once the data has loaded).
+  useEffect(() => {
+    if (!entryRequest || !loaded) return;
+    if (entryRequest.kind === 'utility_people' || !person) setPeopleOpen(true);
+    else setBillForm({ bill: null });
+    onEntryHandled?.();
+  }, [entryRequest?.nonce, loaded]);
 
-  // Filter bills by person
-  const personBills = currentPerson ? allBills.filter(b => b.personId === currentPerson.id) : [];
-
-  // Available years for dropdown
-  const availableYears = Array.from(new Set(personBills.map(b => b.year))).sort((a, b) => b - a);
-  if (availableYears.length === 0) availableYears.push(new Date().getFullYear());
-
-  // Filter by Date
-  const currentYear = new Date().getFullYear();
-  const filteredBills = personBills.filter(b => {
-    if (dateFilter === 'current_year') return b.year === currentYear;
-    if (dateFilter === 'previous_year') return b.year === currentYear - 1;
-    if (dateFilter === 'custom') return b.year === selectedYear;
-    return true; // 'all'
-  }).sort((a, b) => {
-    if (a.year !== b.year) return b.year - a.year;
-    return b.month - a.month;
-  });
-
-  // Calculate Payments Map
-  const paymentsByBillIdMap = new Map<string, number>();
-  const paymentsListMap = new Map<string, typeof allPayments>();
-
-  allPayments.forEach(p => {
-    const curTotal = paymentsByBillIdMap.get(p.utilityBillId) || 0;
-    paymentsByBillIdMap.set(p.utilityBillId, curTotal + p.amount);
-
-    const list = paymentsListMap.get(p.utilityBillId) || [];
-    list.push(p);
-    paymentsListMap.set(p.utilityBillId, list);
-  });
-
-  // Financial Summary Cards calculation
-  const personPayments = currentPerson ? allPayments.filter(p => p.personId === currentPerson.id) : [];
-  const summary = calculateUtilityNetBalance(filteredBills, personPayments);
-
-  // Actions
-  const handleOpenAdd = () => {
-    setBillToEdit(null);
-    setIsAddEditModalOpen(true);
-  };
-
-  const handleOpenEdit = (bill: UtilityBill) => {
-    setBillToEdit(bill);
-    setIsAddEditModalOpen(true);
-  };
-
-  const handleOpenPayments = (bill: UtilityBill) => {
-    setSelectedBillForPayment(bill);
-    setIsPaymentModalOpen(true);
-  };
-
-  const handleDeleteBill = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this monthly utility bill record?')) return;
+  const handleDelete = async (month: UtilityMonth) => {
+    if (!confirm(`${getMonthYearFormatted(month.bill.monthYear)} ka bill delete karein? Is ke mile hue paise ki entries bhi delete ho jayengi.`)) return;
     try {
-      await db.utility_bills.delete(id);
-      const relatedPayments = allPayments.filter(p => p.utilityBillId === id);
-      for (const p of relatedPayments) {
-        await db.utility_payments.delete(p.id);
-      }
+      for (const p of month.payments) await db.utility_payments.delete(p.id);
+      await db.utility_bills.delete(month.bill.id);
+      setOpenBillId(null);
     } catch (err) {
-      console.error('Failed to delete bill:', err);
-      alert('Failed to delete utility bill record');
+      console.error('Failed to delete utility bill:', err);
+      alert('Bill delete nahi hua. Dobara koshish karein.');
     }
   };
 
-  if (!currentPerson) {
-    return (
-      <div className="space-y-6">
-        <PageHeader
-          icon={Zap}
-          title="Utility Tracking"
-          subtitle="Monitor, divide, and settle shared household and office utility expenses."
-          primaryAction={{
-            label: "+ Add Contributor",
-            onClick: () => setIsPersonModalOpen(true)
-          }}
-        />
+  const selectPerson = (id: string) => {
+    setSelectedPersonId(id);
+    setOpenBillId(null);
+    setPeopleOpen(false);
+  };
 
-        <div className="bg-[#0B1D2C] border border-cyan-500/20 rounded-3xl p-8 text-center space-y-4 max-w-xl mx-auto my-8">
-          <div className="w-14 h-14 rounded-2xl bg-cyan-500/10 text-[#18E6BE] flex items-center justify-center mx-auto">
-            <Zap className="w-7 h-7" />
-          </div>
-          <h3 className="text-base font-bold text-white">No Household Contributors Yet</h3>
-          <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-            Add a household member or contributor to begin tracking shared utility bills (Electricity, Gas, Water) and splitting payments automatically.
-          </p>
-          <button
-            type="button"
-            onClick={() => setIsPersonModalOpen(true)}
-            className="px-5 py-2.5 bg-gradient-to-r from-teal-500 to-[#18E6BE] text-[#06131F] font-bold text-xs rounded-xl inline-flex items-center gap-2 cursor-pointer shadow-lg shadow-teal-500/20"
-          >
-            <span>+ Add Contributor</span>
-          </button>
-        </div>
+  if (!loaded) return null;
 
-        <PersonManagementModal
-          isOpen={isPersonModalOpen}
-          onClose={() => setIsPersonModalOpen(false)}
-          persons={persons}
-          selectedPersonId={selectedPersonId}
-          onSelectPerson={(id: string) => {
-            setSelectedPersonId(id);
-            setIsPersonModalOpen(false);
-          }}
-        />
-      </div>
-    );
-  }
+  const detail = (month: UtilityMonth) => (
+    <UtilityMonthDetail
+      personName={person!.name}
+      month={month}
+      electricityDiff={electricityChange(khata.months, month)}
+      onEditPayment={(payment) => setPaymentForm({ payment })}
+    />
+  );
+  const actions = (month: UtilityMonth) => (
+    <UtilityMonthActions
+      onPay={() => setPaymentForm({ billId: month.bill.id })}
+      onWhatsApp={() => openWhatsApp(buildUtilityMonthMessage(person!.name, month, khata))}
+      onEdit={() => setBillForm({ bill: month.bill })}
+      onDelete={() => handleDelete(month)}
+    />
+  );
+  const paidPercent = khata.total > 0 ? Math.min(100, (khata.paid / khata.total) * 100) : 0;
 
   return (
-    <div className="space-y-6">
-      {/* 1. TOP PAGE HEADER */}
-      <PageHeader
-        icon={Zap}
-        title="Utility Tracking"
-        subtitle={`Monitor, divide, and settle shared household and office utility expenses for ${currentPerson.name}.`}
-        primaryAction={{
-          label: "+ Add Utility Bill",
-          onClick: handleOpenAdd
-        }}
-        secondaryAction={{
-          label: `Person: ${currentPerson.name}`,
-          icon: User,
-          onClick: () => setIsPersonModalOpen(true)
-        }}
-      >
-        {onOpenReport && (
-          <button
-            onClick={onOpenReport}
-            className="px-3.5 py-2 bg-[#102638] hover:bg-[#16344d] text-cyan-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 border border-cyan-500/20 transition-colors"
-          >
-            <FileText className="w-4 h-4 text-[#18E6BE]" />
-            <span>Reports</span>
-          </button>
-        )}
-      </PageHeader>
-
-      {/* 2. TOP METRIC CARDS (4 METRIC CARDS MATCHING REFERENCE) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Metric 1: Total Bills */}
-        <MetricCard
-          title={`${currentPerson.name}'s Total Bills`}
-          value={formatCurrency(summary.totalSaleemTotalBills)}
-          subtitle="Electricity + 1/3 (Gas + Water)"
-          icon={Zap}
-          variant="default"
-        />
-
-        {/* Metric 2: Total Received / Paid */}
-        <MetricCard
-          title="Total Paid / Received"
-          value={formatCurrency(summary.totalReceivedAmount)}
-          subtitle="Monthly contributions & payments"
-          icon={CheckCircle2}
-          variant="success"
-        />
-
-        {/* Metric 3: Net Balance / Status */}
-        <MetricCard
-          title={summary.netStatus === 'saleem_owes_tahir' 
-            ? `${currentPerson.name} Owes Tahir` 
-            : summary.netStatus === 'tahir_owes_saleem' 
-            ? `Tahir Owes ${currentPerson.name}` 
-            : 'Net Balance'}
-          value={formatCurrency(summary.netDifference)}
-          subtitle={summary.netStatus === 'saleem_owes_tahir' 
-            ? 'Bill exceeds payments received' 
-            : summary.netStatus === 'tahir_owes_saleem' 
-            ? 'Advance / excess payment' 
-            : 'All monthly bills fully settled'}
-          icon={TrendingDown}
-          variant={summary.netStatus === 'saleem_owes_tahir' ? 'danger' : 'success'}
-        />
-
-        {/* Metric 4: Total Records */}
-        <MetricCard
-          title="Active Records"
-          value={`${filteredBills.length} Months`}
-          subtitle={`Avg: ${formatCurrency(filteredBills.length > 0 ? Math.round(summary.totalSaleemTotalBills / filteredBills.length) : 0)} / mo`}
-          icon={Filter}
-          variant="default"
-        />
-      </div>
-
-      {/* 3. FILTER CONTROLS BAR */}
-      <div className="bg-[#0B1D2C] p-3 rounded-2xl border border-slate-700/50 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          <span className="text-xs font-semibold text-slate-400 flex items-center gap-1.5 shrink-0">
-            <Filter className="w-3.5 h-3.5 text-cyan-400" /> Filter:
-          </span>
-
-          {[
-            { id: 'all' as DateFilterOption, label: 'All Records' },
-            { id: 'current_year' as DateFilterOption, label: `Current Year (${currentYear})` },
-            { id: 'previous_year' as DateFilterOption, label: `Prev Year (${currentYear - 1})` },
-            { id: 'custom' as DateFilterOption, label: 'By Year' },
-          ].map(opt => (
-            <button
-              key={opt.id}
-              onClick={() => setDateFilter(opt.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all whitespace-nowrap ${
-                dateFilter === opt.id
-                  ? 'bg-[#18E6BE] text-slate-950 font-bold shadow-sm'
-                  : 'bg-[#102638] text-slate-300 hover:text-white border border-slate-700/60'
-              }`}
-            >
-              {opt.label}
+    <div className="pb-6 lg:grid lg:grid-cols-[minmax(0,400px)_minmax(0,1fr)] lg:gap-6 lg:items-start">
+      <div className="space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-2xl font-extrabold text-[#F4F8FB]">Bijli, gas, paani</h2>
+          {onOpenReport && khata.months.length > 0 && (
+            <button type="button" onClick={onOpenReport} className="min-h-[44px] px-3 -mr-3 text-sm font-semibold text-[#18E6BE] inline-flex items-center gap-1.5">
+              <FileText className="w-4 h-4" aria-hidden="true" /> Report
             </button>
-          ))}
-
-          {dateFilter === 'custom' && (
-            <select
-              value={selectedYear}
-              onChange={e => setSelectedYear(Number(e.target.value))}
-              className="px-2.5 py-1 bg-[#071724] border border-slate-700 rounded-xl text-xs font-medium text-slate-200 focus:outline-none focus:border-cyan-400"
-            >
-              {availableYears.map(y => (
-                <option key={y} value={y}>{y}</option>
-              ))}
-            </select>
           )}
         </div>
 
-        <div className="text-xs font-medium text-slate-400">
-          Showing <strong className="text-slate-200">{filteredBills.length}</strong> monthly records
-        </div>
-      </div>
-
-      {/* 4. MOBILE VIEW CARDS (hidden on desktop) */}
-      <div className="block lg:hidden space-y-3">
-        {filteredBills.length === 0 ? (
+        {!person ? (
           <EmptyState
             icon={Zap}
-            title="No Utility Bill Records Found"
-            description="No monthly utility bills have been recorded yet for the selected filter."
-            action={{
-              label: "+ Record First Bill",
-              onClick: handleOpenAdd
-            }}
+            title="Pehle banda add karein"
+            description="Jo aap ke saath bill share karta hai us ka naam likhein. Phir har mahine ka hisaab yahan banega."
+            action={{ label: 'Banda add karein', onClick: () => setPeopleOpen(true) }}
           />
         ) : (
-          filteredBills.map(bill => {
-            const paid = paymentsByBillIdMap.get(bill.id) || 0;
-            const saleemBillRounded = Math.round(bill.totalBill);
-            const outstanding = saleemBillRounded - paid;
-            const status = getUtilityPaymentStatus(bill.totalBill, paid);
-            const monthName = getMonthYearFormatted(bill.monthYear);
+          <>
+            <div className="flex items-center gap-2 overflow-x-auto">
+              {persons.map(p => (
+                <button key={p.id} type="button" aria-pressed={p.id === person.id} onClick={() => selectPerson(p.id)} className={chipClass(p.id === person.id)}>{p.name}</button>
+              ))}
+              <button type="button" onClick={() => setPeopleOpen(true)} className="min-h-[40px] px-3 text-xs font-bold text-[#A9BDCC] inline-flex items-center gap-1.5 whitespace-nowrap">
+                <Users className="w-4 h-4" aria-hidden="true" /> Badlein
+              </button>
+            </div>
 
-            return (
-              <div
-                key={bill.id}
-                className="bg-[#0B1D2C] rounded-2xl p-4 border border-slate-700/50 shadow-sm space-y-3 hover:border-cyan-500/40 transition-all"
-              >
-                {/* Header Row */}
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-                  <div>
-                    <div className="text-sm font-bold text-slate-100">
-                      {monthName}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Expected: <strong className="text-slate-200">{formatCurrency(bill.expectedContribution)}</strong>
-                    </div>
+            {khata.months.length === 0 ? (
+              <EmptyState
+                icon={Zap}
+                title="Abhi koi bill nahi"
+                description={`Bijli, gas aur paani ki raqam likhein. ${person.name} ka hissa app khud nikal legi.`}
+                action={{ label: 'Pehla bill likhein', onClick: () => setBillForm({ bill: null }) }}
+              />
+            ) : (
+              <>
+                <section aria-label="Kul hisaab">
+                  <div className="text-sm text-[#A9BDCC]">
+                    {khata.balance > 0 ? `${person.name} se lena hai` : khata.balance < 0 ? `${person.name} ke zyada paise aaye hue hain` : `${person.name} ka hisaab barabar hai`}
                   </div>
+                  <div className={`text-[40px] leading-tight font-extrabold tabular-nums ${balanceColor(khata.balance)}`}>
+                    {formatAmount(Math.abs(khata.balance))} <span className="text-lg font-bold text-[#A9BDCC]">PKR</span>
+                  </div>
+                  <div className="h-2.5 mt-3 rounded-full bg-[#102638] overflow-hidden" aria-hidden="true">
+                    <div className="h-full rounded-full bg-[#14E6AA]" style={{ width: `${paidPercent}%` }} />
+                  </div>
+                  <div className="flex justify-between gap-4 mt-2.5 text-sm text-[#A9BDCC]">
+                    <span>Mile <span className="font-bold text-[#F4F8FB] tabular-nums">{formatAmount(khata.paid)}</span></span>
+                    <span>Kul bill <span className="font-bold text-[#F4F8FB] tabular-nums">{formatAmount(khata.total)}</span></span>
+                  </div>
+                </section>
 
-                  <StatusBadge status={status as any} />
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { label: 'Naya bill', icon: Plus, color: 'text-[#F7B733]', onClick: () => setBillForm({ bill: null }) },
+                    { label: 'Paise mile', icon: ArrowDownLeft, color: 'text-[#14E6AA]', onClick: () => setPaymentForm({}) },
+                    { label: 'WhatsApp', icon: MessageCircle, color: 'text-[#39AFFF]', onClick: () => openWhatsApp(buildUtilityKhataMessage(person.name, khata)) }
+                  ]).map(({ label, icon: Icon, color, onClick }) => (
+                    <button key={label} type="button" onClick={onClick} className="min-h-[72px] rounded-2xl bg-[#102638] hover:bg-[#16344d] flex flex-col items-center justify-center gap-1.5 text-[13px] font-semibold text-[#F4F8FB]">
+                      <Icon className={`w-5 h-5 ${color}`} aria-hidden="true" />{label}
+                    </button>
+                  ))}
                 </div>
 
-                {/* Values Grid */}
-                <div className="grid grid-cols-3 gap-2 bg-[#071724] p-2.5 rounded-xl border border-slate-800 text-center text-xs">
-                  <div>
-                    <div className="text-[10px] text-slate-400 font-medium">Water+Gas Share</div>
-                    <div className="font-semibold text-slate-200 mt-0.5">
-                      {formatCurrency(bill.saleemWaterGasShare)}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-[10px] text-cyan-400 font-medium">{currentPerson.name} Total</div>
-                    <div className="font-bold text-cyan-300 mt-0.5">
-                      {formatCurrency(saleemBillRounded)}
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-[10px] text-teal-400 font-medium">Received</div>
-                    <div className="font-bold text-teal-300 mt-0.5">
-                      {formatCurrency(paid)}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Balance Row */}
-                <div className="flex items-center justify-between text-xs px-1 font-medium">
-                  <span className="text-slate-400">
-                    {outstanding > 0 ? `${currentPerson.name} Owes:` : outstanding < 0 ? `Tahir Owes:` : 'Status:'}
-                  </span>
-                  <span className={`font-bold text-sm ${outstanding > 0 ? 'text-rose-400' : outstanding < 0 ? 'text-teal-400' : 'text-emerald-400'}`}>
-                    {outstanding > 0 ? formatCurrency(outstanding) : outstanding < 0 ? formatCurrency(Math.abs(outstanding)) : 'Fully Settled (0 PKR)'}
-                  </span>
-                </div>
-
-                {/* Card Actions */}
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
-                  <button
-                    onClick={() => handleOpenPayments(bill)}
-                    className="px-3 py-1.5 bg-[#102638] hover:bg-[#16344d] text-cyan-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 border border-cyan-500/20"
-                  >
-                    <CreditCard className="w-3.5 h-3.5" />
-                    <span>Payments ({paymentsListMap.get(bill.id)?.length || 0})</span>
-                  </button>
-
-                  <button
-                    onClick={() => handleOpenEdit(bill)}
-                    className="p-1.5 bg-[#102638] hover:bg-[#16344d] text-slate-300 hover:text-white rounded-xl border border-slate-700"
-                    title="Edit Record"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    onClick={() => handleDeleteBill(bill.id)}
-                    className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-colors"
-                    title="Delete Record"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            );
-          })
+                {years.map(([year, months], index) => {
+                  const open = index === 0 || expandedYears.includes(year);
+                  const yearBalance = months.reduce((sum, m) => sum + m.balance, 0);
+                  const summary = yearBalance === 0 ? 'Barabar' : `${formatAmount(Math.abs(yearBalance))} ${yearBalance > 0 ? 'baqi' : 'zyada mile'}`;
+                  return (
+                    <section key={year} aria-label={String(year)}>
+                      {index === 0 ? (
+                        <div className="flex items-baseline justify-between px-1 mb-2">
+                          <h3 className="font-bold text-[#F4F8FB]">{year}</h3>
+                          <span className="text-xs text-[#A9BDCC] tabular-nums">{summary}</span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          onClick={() => setExpandedYears(list => (open ? list.filter(y => y !== year) : [...list, year]))}
+                          className="w-full min-h-[44px] flex items-center gap-2 px-1 text-left"
+                        >
+                          <span className="flex-1 font-bold text-[#F4F8FB]">{year}</span>
+                          <span className="text-xs text-[#A9BDCC] tabular-nums">{summary}</span>
+                          <ChevronDown className={`w-4 h-4 text-[#A9BDCC] ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+                        </button>
+                      )}
+                      {open && (
+                        <div className={`${financeCard} overflow-hidden divide-y divide-[#102638]`}>
+                          {months.map(m => <MonthRow key={m.bill.id} month={m} selected={m === shownMonth} onClick={() => setOpenBillId(m.bill.id)} />)}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </>
+            )}
+          </>
         )}
       </div>
 
-      {/* 5. DESKTOP TABLE VIEW (visible on desktop lg+) */}
-      <div className="hidden lg:block bg-[#0B1D2C] rounded-2xl border border-slate-700/50 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
-            <thead>
-              <tr className="bg-[#102638] border-b border-slate-700/60 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                <th className="py-3.5 px-4">Month / Period</th>
-                <th className="py-3.5 px-3 text-right">Electricity</th>
-                <th className="py-3.5 px-3 text-right">Gas</th>
-                <th className="py-3.5 px-3 text-right">Water</th>
-                <th className="py-3.5 px-3 text-right text-slate-300 bg-[#0c2030]">
-                  Water+Gas Share (1/3)
-                </th>
-                <th className="py-3.5 px-3 text-right text-cyan-300 bg-[#071d2b] font-bold">
-                  {currentPerson.name} Total Bill
-                </th>
-                <th className="py-3.5 px-3 text-right">Expected Cont.</th>
-                <th className="py-3.5 px-3 text-right text-teal-400 font-bold">Received</th>
-                <th className="py-3.5 px-3 text-right">Balance</th>
-                <th className="py-3.5 px-3 text-center">Status</th>
-                <th className="py-3.5 px-4 text-center">Actions</th>
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-slate-800">
-              {filteredBills.length === 0 ? (
-                <tr>
-                  <td colSpan={11} className="py-12 text-center text-slate-400 text-xs">
-                    No utility records found for the selected filter criteria.
-                  </td>
-                </tr>
-              ) : (
-                filteredBills.map(bill => {
-                  const paid = paymentsByBillIdMap.get(bill.id) || 0;
-                  const saleemBillRounded = Math.round(bill.totalBill);
-                  const outstanding = saleemBillRounded - paid;
-                  const status = getUtilityPaymentStatus(bill.totalBill, paid);
-                  const monthName = getMonthYearFormatted(bill.monthYear);
-
-                  return (
-                    <tr key={bill.id} className="hover:bg-[#102638]/50 transition-colors">
-                      <td className="py-3.5 px-4 font-bold text-slate-100 whitespace-nowrap">
-                        {monthName}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-medium text-slate-300 whitespace-nowrap">
-                        {formatCurrency(bill.electricity)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-medium text-slate-300 whitespace-nowrap">
-                        {formatCurrency(bill.gas)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-medium text-slate-300 whitespace-nowrap">
-                        {formatCurrency(bill.water)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-semibold text-slate-200 bg-[#071724]/40 whitespace-nowrap">
-                        {formatCurrency(bill.saleemWaterGasShare)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-bold text-cyan-300 bg-[#071724]/60 whitespace-nowrap">
-                        {formatCurrency(saleemBillRounded)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-medium text-slate-400 whitespace-nowrap">
-                        {formatCurrency(bill.expectedContribution)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-bold text-teal-400 whitespace-nowrap">
-                        {formatCurrency(paid)}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-right font-bold whitespace-nowrap">
-                        {outstanding < 0 ? (
-                          <span className="text-teal-400 text-xs">Tahir owes {currentPerson.name}: {formatCurrency(Math.abs(outstanding))}</span>
-                        ) : outstanding === 0 ? (
-                          <span className="text-emerald-400 text-xs">0 PKR (Settled)</span>
-                        ) : (
-                          <span className="text-rose-400 text-xs">{currentPerson.name} owes Tahir: {formatCurrency(outstanding)}</span>
-                        )}
-                      </td>
-
-                      <td className="py-3.5 px-3 text-center whitespace-nowrap">
-                        <StatusBadge status={status as any} />
-                      </td>
-
-                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            onClick={() => handleOpenPayments(bill)}
-                            className="px-2.5 py-1 bg-[#102638] hover:bg-[#16344d] text-cyan-300 text-xs font-semibold rounded-lg flex items-center gap-1 transition-all border border-cyan-500/20"
-                            title="Manage Payment Entries"
-                          >
-                            <CreditCard className="w-3.5 h-3.5" />
-                            <span>Payments</span>
-                          </button>
-
-                          <button
-                            onClick={() => handleOpenEdit(bill)}
-                            className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-[#102638] rounded-lg transition-all"
-                            title="Edit Record"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-
-                          <button
-                            onClick={() => handleDeleteBill(bill.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-all"
-                            title="Delete Record"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-
-            {filteredBills.length > 0 && (
-              <tfoot className="bg-[#071724] font-bold border-t border-slate-700 text-xs sm:text-sm">
-                <tr>
-                  <td className="py-3 px-4 text-slate-200">Total Statement</td>
-                  <td className="py-3 px-3 text-right text-slate-500">-</td>
-                  <td className="py-3 px-3 text-right text-slate-500">-</td>
-                  <td className="py-3 px-3 text-right text-slate-500">-</td>
-                  <td className="py-3 px-3 text-right text-slate-300">{formatCurrency(summary.totalSaleemShare)}</td>
-                  <td className="py-3 px-3 text-right text-cyan-300">{formatCurrency(summary.totalSaleemTotalBills)}</td>
-                  <td className="py-3 px-3 text-right text-slate-400">{formatCurrency(summary.totalExpectedContribution)}</td>
-                  <td className="py-3 px-3 text-right text-teal-400">{formatCurrency(summary.totalReceivedAmount)}</td>
-                  <td className="py-3 px-3 text-right">
-                    {summary.netStatus === 'saleem_owes_tahir' ? (
-                      <span className="text-rose-400 font-bold">{formatCurrency(summary.netDifference)}</span>
-                    ) : summary.netStatus === 'tahir_owes_saleem' ? (
-                      <span className="text-teal-400 font-bold">-{formatCurrency(summary.netDifference)}</span>
-                    ) : (
-                      <span className="text-emerald-400 font-bold">0 PKR</span>
-                    )}
-                  </td>
-                  <td colSpan={2}></td>
-                </tr>
-              </tfoot>
-            )}
-          </table>
+      {/* Right side on large screens */}
+      {person && shownMonth && (
+        <div className={`${financeCard} hidden lg:block p-6 max-w-2xl`}>
+          <h3 className="text-xl font-extrabold text-[#F4F8FB] mb-4">{getMonthYearFormatted(shownMonth.bill.monthYear)}</h3>
+          {detail(shownMonth)}
+          <div className="mt-6">{actions(shownMonth)}</div>
         </div>
-      </div>
+      )}
 
-      {/* 6. MODALS */}
-      <AddEditUtilityBillModal
-        isOpen={isAddEditModalOpen}
-        onClose={() => setIsAddEditModalOpen(false)}
-        billToEdit={billToEdit}
-        persons={persons}
-        selectedPersonId={selectedPersonId}
-      />
+      {/* Sheet on phones */}
+      {person && openMonth && (
+        <div className="lg:hidden">
+          <Sheet title={getMonthYearFormatted(openMonth.bill.monthYear)} subtitle={person.name} onClose={() => setOpenBillId(null)} footer={actions(openMonth)}>
+            {detail(openMonth)}
+          </Sheet>
+        </div>
+      )}
 
-      <UtilityPaymentModal
-        isOpen={isPaymentModalOpen}
-        onClose={() => setIsPaymentModalOpen(false)}
-        bill={selectedBillForPayment}
-        person={currentPerson}
-        payments={selectedBillForPayment ? (paymentsListMap.get(selectedBillForPayment.id) || []) : []}
-      />
-
-      <PersonManagementModal
-        isOpen={isPersonModalOpen}
-        onClose={() => setIsPersonModalOpen(false)}
-        persons={persons}
-        selectedPersonId={selectedPersonId}
-        onSelectPerson={(id) => {
-          setSelectedPersonId(id);
-          setIsPersonModalOpen(false);
-        }}
-      />
+      {person && billForm && (
+        <UtilityBillSheet
+          key={billForm.bill?.id || 'new'}
+          person={person}
+          bills={bills}
+          billToEdit={billForm.bill}
+          onClose={() => setBillForm(null)}
+          onSaved={(id) => { setBillForm(null); setOpenBillId(id); }}
+          onEditExisting={(bill) => setBillForm({ bill })}
+        />
+      )}
+      {person && paymentForm && (
+        <UtilityPaymentSheet person={person} months={khata.months} billId={paymentForm.billId} payment={paymentForm.payment} onClose={() => setPaymentForm(null)} />
+      )}
+      {peopleOpen && <UtilityPeopleSheet persons={persons} onClose={() => setPeopleOpen(false)} onSelect={selectPerson} />}
     </div>
   );
 };

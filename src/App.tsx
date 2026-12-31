@@ -71,7 +71,7 @@ export const AppContent: React.FC = () => {
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   // A form to open straight away after the bottom + button switches tab.
-  const [entryRequest, setEntryRequest] = useState<{ kind: 'new_loan' | 'payment' | 'petrol'; nonce: number } | null>(null);
+  const [entryRequest, setEntryRequest] = useState<{ kind: 'new_loan' | 'payment' | 'petrol' | 'utility_bill' | 'utility_people'; nonce: number } | null>(null);
 
   const { isRecoveryMode, recoveryError } = useAuth();
 
@@ -126,8 +126,9 @@ export const AppContent: React.FC = () => {
       setEntryRequest({ kind: 'petrol', nonce: Date.now() });
     } else if (action === 'ai_assistant') {
       setIsAIAssistantOpen(true);
-    } else if (action === 'manage_persons') {
+    } else if (action === 'manage_persons' || action === 'utility') {
       setActiveTab('utility');
+      setEntryRequest({ kind: action === 'utility' ? 'utility_bill' : 'utility_people', nonce: Date.now() });
     } else if (action === 'mark_today_milk') {
       setActiveTab('milk');
     } else {
@@ -222,13 +223,15 @@ export const AppContent: React.FC = () => {
             {activeTab === 'utility' && (
               <UtilityTracker
                 onOpenReport={() => openReportWithCategory('utility')}
+                entryRequest={entryRequest?.kind === 'utility_bill' || entryRequest?.kind === 'utility_people' ? { kind: entryRequest.kind, nonce: entryRequest.nonce } : null}
+                onEntryHandled={() => setEntryRequest(null)}
               />
             )}
 
             {activeTab === 'loans' && (
               <LoanTracker
                 onOpenReport={() => openReportWithCategory('loans')}
-                entryRequest={entryRequest && entryRequest.kind !== 'petrol' ? entryRequest : null}
+                entryRequest={entryRequest?.kind === 'new_loan' || entryRequest?.kind === 'payment' ? { kind: entryRequest.kind, nonce: entryRequest.nonce } : null}
                 onEntryHandled={() => setEntryRequest(null)}
               />
             )}
